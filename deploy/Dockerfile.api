@@ -1,0 +1,32 @@
+# AgentHub API 镜像：多阶段构建，非 root 运行
+FROM python:3.12-slim AS builder
+
+WORKDIR /build
+RUN python -m pip install --no-cache-dir --upgrade pip
+COPY requirements.txt ./
+RUN python -m pip install --no-cache-dir --prefix=/install -r requirements.txt \
+    && python -m pip install --no-cache-dir --prefix=/install "opentelemetry-exporter-otlp-proto-grpc>=1.25"
+
+FROM python:3.12-slim AS runtime
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    AGENTHUB_ENV=prod
+
+WORKDIR /app
+COPY --from=builder /install /usr/local
+
+# 运行期仅复制业务代码与脱敏配置模板，不携带 .env / 密钥
+COPY agenthub ./agenthub
+COPY apps ./apps
+COPY .env.example ./.env.example
+
+RUN groupadd --system agenthub && useradd --system --gid agenthub --home-dir /app agenthub \
+    && mkdir -p /app/data && chown -R agenthub:agenthub /app
+USER agenthub
+
+EXPOSE 8003
+HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=5 \
+    CMD python -c "import httpx; httpx.get('http://127.0.0.1:8003/health', timeout=2).raise_for_status()"
+
+CMD ["python", "-m", "uvicorn", "agenthub.main:app", "--host", "0.0.0.0", "--port", "8003", "--workers", "2"]

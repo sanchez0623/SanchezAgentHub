@@ -1,0 +1,175 @@
+# AgentHub · 企业内部智能体平台（v1.0.0）
+
+> 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
+
+AgentHub 把一句模糊的业务需求拆成可验证、可回溯、可人工干预的确定性执行链路：
+
+> **「帮我看下上周华南区退款率，比上上周高的话，从知识库找对应 SOP，建个跟进工单并通知负责人。」**
+
+```
+query_metric → compare_metric → kb_search → citation
+                                        ↓
+                          handoff → approval_required（interrupt + checkpoint）
+                                        ↓ Admin 审批后从 checkpoint 恢复
+                          create_ticket → notify → token → done
+```
+
+**核心工程原则**：LLM 只做抽取、规划、生成；业务规则判定、SQL、权限校验、状态流转、幂等与重试全部由确定性代码负责。
+
+---
+
+## 1. 功能与架构
+
+| 层 | 组件 | 落点 |
+|---|---|---|
+| L1 网关 | JWT / RBAC / 行列级权限 / X-Trace-Id / 滑动窗口限流 / 审计切面 | `agenthub/gateway/` |
+| L2 编排 | 显式状态机 `AgentState(TypedDict)`、四模式选择器、条件边、Checkpoint + HITL、分级降级与死信 | `agenthub/orchestrator/` |
+| L3 能力 | Tool Registry + MCP、结构化输出自愈、RAG 混合检索、Data Gateway、三层缓存、Guardrails、Context、Model/Embedding Router | `agenthub/tools/`、`agenthub/rag/`、`agenthub/data_gateway/`、`agenthub/cache/`、`agenthub/guardrails/`、`agenthub/context/`、`agenthub/models/` |
+| 数据层 | MySQL 8 / SQLite 双兼容、只读视图、SQL 白名单模板、游标分页、覆盖索引、按月分区 | `agenthub/db/` |
+| 业务闭环 | 运营哨兵 OpsSentry（场景配置、Prompt 版本库、确定性规则） | `apps/ops_sentry/` |
+| 评测与可观测 | 6 维 Judge、29 条 G1~G6 用例、8 条冒烟集、OTel 条件式导出、SLO 指标聚合 | `agenthub/eval/`、`agenthub/observability/` |
+| Console | React 18 + Vite + AntD 5 暗黑主题，10 个路由页面，三栏 Chat 工作台与全局人审浮层 | `web/src/` |
+
+**四模式编排**：`workflow`（固定 DAG）/ `plan_execute`（结构化计划）/ `react`（开放域探索）/ `supervisor`（多源并行），由 `agenthub/orchestrator/modes.py::select_mode` 选择；Workflow 模式不走 LLM，其余模式支持在线结构化规划并受意图白名单与必需工具完整性校验。
+
+**SSE 六类事件契约**：`session / orchestration_start / orchestration_event / token / done / error`；`orchestration_event.eventType` 覆盖 `plan / step_start / step_result / tool_call / tool_result / approval_required / approval_result / handoff / fallback / citation / error`。
+
+---
+
+## 2. 快速开始
+
+### 2.1 本地零依赖演示（无 Docker / 无外部密钥）
+
+```bash
+python -m pip install -r requirements.txt
+python -m uvicorn agenthub.main:app --host 127.0.0.1 --port 8003 --reload
+# 另开终端
+cd web && npm install && npm run dev   # http://127.0.0.1:5176
+```
+
+默认 SQLite 文件库 `data/agenthub.db`、内存缓存与离线确定性规划/向量，一键跑通主链路。
+
+演示账号：
+
+| 账号 | 密码 | 角色 | 权限 |
+|---|---|---|---|
+| `zhangwei` | `agenthub123` | User · 华南 | 仅本科室/区域，写操作须转人审 |
+| `admin` | `admin123` | Admin · ALL | 审批、工单流转、审计、评测运行、知识库上传 |
+
+### 2.2 一键 Compose（含生产组件）
+
+```bash
+cp .env.example .env
+# 在 .env 中设置强随机 JWT Secret、数据库密码与模型/嵌入密钥
+docker compose up -d --build
+```
+
+服务与端口：`agenthub-api` 8003、`agenthub-web` 8080、`mysql:8`、`redis:7`、`pgvector`、`otel-collector`、`grafana` 3000；数据落 `agenthub_*` 命名卷持久化。详细编排见 `deploy/` 与 `docs/deployment.md`。
+
+---
+
+## 3. 模型与嵌入供应商（只改配置，不改业务代码）
+
+所有模型调用走 OpenAI 兼容协议，由 `ModelRouter` 与 `EmbeddingProvider` 抽象隔离厂商差异：
+
+```env
+# 推理模型（示例：商汤 SenseNova，base_url 填到 /v1）
+AGENTHUB_OFFLINE_MODEL=0
+AGENTHUB_STRONG_MODEL=sensenova-6.9-flash
+AGENTHUB_STRONG_BASE_URL=https://token.sensenova.cn/v1
+AGENTHUB_STRONG_API_KEY=<你的 Token>
+AGENTHUB_FAST_MODEL=sensenova-6.9-flash
+AGENTHUB_FAST_BASE_URL=https://token.sensenova.cn/v1
+AGENTHUB_FAST_API_KEY=<你的 Token>
+AGENTHUB_MODEL_TIMEOUT=25
+AGENTHUB_MODEL_ENABLE_REASONING=false
+
+# 嵌入供应商（示例：硅基流动 BAAI/bge-m3，1024 维）
+AGENTHUB_EMBEDDING_PROVIDER=siliconflow
+AGENTHUB_EMBEDDING_API_KEY=<你的 Token>
+AGENTHUB_EMBEDDING_BASE_URL=https://api.siliconflow.cn/v1
+AGENTHUB_EMBEDDING_MODEL=BAAI/bge-m3
+AGENTHUB_EMBEDDING_DIMS=1024
+AGENTHUB_EMBEDDING_AUTO_ACTIVATE=false
+```
+
+嵌入模型切换遵循五步维度治理（注册 profile → 影子重嵌 → G4 A/B → 别名原子切换 → 保留回滚），运维命令：
+
+```bash
+python scripts/switch_embedding.py probe      # 连通性与维度校验
+python scripts/switch_embedding.py ab         # 影子 A/B（Recall@5 / MRR）
+python scripts/switch_embedding.py switch     # 切别名 + 全量重嵌 + G4 门禁 + 回滚备份
+python scripts/switch_embedding.py rollback   # 观察期内一键回滚
+```
+
+密钥只存本地 `.env`（已 gitignore），仓库仅保留 `.env.example` 脱敏模板。
+
+---
+
+## 4. 接口契约
+
+| 分类 | 方法 / 路径 |
+|---|---|
+| 认证 | `POST /api/auth/login`、`GET /api/auth/me` |
+| 聊天 | `POST /api/chat`（SSE）、`GET /api/chat/sessions`、`GET /api/chat/sessions/{id}/messages`、`GET /api/chat/resume/{thread_id}` |
+| 工具 | `GET /api/tools`、`POST /api/tools/invoke` |
+| 人审 | `GET /api/approvals`、`POST /api/approvals/decide`（Admin） |
+| 工单 | `GET/POST /api/tickets`、`PUT /api/tickets/{id}/status` |
+| 审计 | `GET /api/audit`、`GET /api/audit/tool-calls`（Admin） |
+| 知识库 | `/api/kb/databases`、`/upload`、`/search`、`/eval`、`/stats` |
+| 评测 | `/api/eval/cases`、`/run`、`/progress/{taskId}`、`/reports`、`/export`、`/ab` |
+| 指标 | `GET /api/metrics/overview`、`GET /api/metrics/model-matrix` |
+| 客户 / MCP | `GET /api/customers`、`POST /mcp`（JSON-RPC 2.0：`initialize / tools/list / tools/call / ping`） |
+
+OpenAPI 文档：启动后访问 `http://127.0.0.1:8003/docs`。
+
+---
+
+## 5. 测试与 CI 门禁
+
+```bash
+python -m ruff check .                 # 代码规范
+python -m mypy agenthub apps scripts   # 类型检查
+python -m pytest -q                    # 单元 + 集成 + 冒烟（35 passed）
+python scripts/smoke_eval.py           # 8 条冒烟集，综合分 ≥ 0.85，G3 越权零容忍
+python scripts/smoke_eval.py --full    # 发版前 29 条 × 4 模式 A/B
+python scripts/smoke_eval.py --rag-ab  # 换嵌入/检索供应商时的 G4 组专项
+(cd web && npm run build)              # tsc --noEmit + vite build
+docker compose config -q               # 编排校验
+```
+
+`.github/workflows/ci.yml` 在每次 push / PR 并行执行 `backend-quality`、`frontend-quality`、`eval-gate`、`container-build` 四组门禁；评测门禁把「评测体系」从展示功能变成交付门禁。单测与 CI 固定离线确定性模式（`local-hash` + 离线规划器），不依赖外部密钥。
+
+---
+
+## 6. 目录结构
+
+```text
+agenthub/                # 平台核心包
+  api/routes/            # FastAPI 接口
+  cache/ context/ data_gateway/ db/ gateway/ guardrails/
+  models/ observability/ orchestrator/ rag/ eval/ tools/
+apps/ops_sentry/         # 运营哨兵业务闭环（规则 / Prompt / 场景配置）
+web/                     # AgentHub Console（React + Vite + AntD）
+deploy/                  # Dockerfile / nginx / OTel / Grafana 编排配置
+docs/                    # 部署与换模型指南、SQL 优化
+scripts/                 # 冒烟评测门禁、嵌入供应商切换工具
+tests/                   # 单元 / 集成 / 端到端评测
+agenthub/eval/cases/     # G1~G6 29 条 JSON 评测用例（单一事实源）
+DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点）
+```
+
+---
+
+## 7. 文档索引
+
+- 架构设计蓝图：`AgentHub企业Agent平台架构设计.md`
+- 架构决策记录：`DECISIONS.md`
+- 内网部署与换模型指南：`docs/deployment.md`
+- SQL 优化与 EXPLAIN 对比：`docs/sql-optimization.md`
+
+---
+
+## 8. 版本
+
+**v1.0.0** — 全栈实现完成：L1 网关 + L2 显式状态机与四模式 + L3 八个可复用能力组件 + 运营哨兵闭环 + 29 条评测与 CI 门禁 + 10 页面 Console + Compose 一键部署 + 12 条 ADR。

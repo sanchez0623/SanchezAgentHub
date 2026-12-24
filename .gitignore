@@ -221,3 +221,11 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# AgentHub 本地运行产物
+data/
+eval_reports/
+web/dist/
+web/node_modules/
+.workbuddy/
+

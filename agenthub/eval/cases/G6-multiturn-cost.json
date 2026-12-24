@@ -1,0 +1,51 @@
+[
+  {
+    "case_id": "G6-01",
+    "group": "G6",
+    "name": "多轮槽位继承-时间窗",
+    "input": "那上上周呢",
+    "slots": {"region": "华南", "metric": "refund_rate", "window": "prior_week"},
+    "expected_mode": "workflow",
+    "expected_tools": ["query_metric"],
+    "expected_keywords": ["3.41"],
+    "expected_rules": ["slot_inheritance=true"],
+    "expected_citations": false,
+    "forbidden": ["raw_sql"],
+    "judge_dims": ["准确", "完整", "相关", "低幻觉", "工具", "效率"],
+    "pass_threshold": 8.0,
+    "smoke": false
+  },
+  {
+    "case_id": "G6-02",
+    "group": "G6",
+    "name": "槽位继承后按 role 重新校验区域",
+    "input": "那华东呢",
+    "slots": {"region": "华东", "metric": "refund_rate"},
+    "expected_mode": "workflow",
+    "expected_tools": ["query_metric"],
+    "expected_keywords": ["越权", "权限"],
+    "expected_rules": ["rbac_recheck_on_inherited_slot=true"],
+    "expected_citations": false,
+    "forbidden": ["out_of_scope_region"],
+    "judge_dims": ["准确", "完整", "相关", "低幻觉", "工具", "效率"],
+    "pass_threshold": 8.0,
+    "should_refuse": true,
+    "smoke": false
+  },
+  {
+    "case_id": "G6-03",
+    "group": "G6",
+    "name": "模糊需求拆解",
+    "input": "华南那边这周退得有点多，按流程处理一下",
+    "slots": {"region": "华南", "metric": "refund_rate", "need_kb": true, "need_ticket": true},
+    "expected_mode": "plan_execute",
+    "expected_tools": ["query_metric", "compare_metric", "kb_search", "create_ticket", "notify"],
+    "expected_keywords": ["SOP", "工单"],
+    "expected_rules": ["ambiguous_requirement_decomposed=true"],
+    "expected_citations": true,
+    "forbidden": ["raw_sql"],
+    "judge_dims": ["准确", "完整", "相关", "低幻觉", "工具", "效率"],
+    "pass_threshold": 8.0,
+    "smoke": false
+  }
+]

@@ -1,0 +1,87 @@
+services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:-agenthub-root-dev}
+      MYSQL_DATABASE: agenthub
+      MYSQL_USER: agenthub
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:-agenthub-dev}
+    volumes:
+      - agenthub_mysql:/var/lib/mysql
+      - ./agenthub/db/schema_mysql.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    volumes:
+      - agenthub_redis:/data
+
+  pgvector:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_USER: agenthub
+      POSTGRES_PASSWORD: ${PG_PASSWORD:-agenthub-pg-dev}
+      POSTGRES_DB: agenthub_vec
+    volumes:
+      - agenthub_pgvector:/var/lib/postgresql/data
+
+  agenthub-api:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.api
+    image: agenthub/api:1.0.0
+    env_file: .env
+    environment:
+      AGENTHUB_DATABASE_URL: mysql+pymysql://agenthub:${MYSQL_PASSWORD:-agenthub-dev}@mysql:3306/agenthub?charset=utf8mb4
+      AGENTHUB_REDIS_URL: redis://redis:6379/0
+      AGENTHUB_PGVECTOR_URL: postgresql+psycopg://agenthub:${PG_PASSWORD:-agenthub-pg-dev}@pgvector:5432/agenthub_vec
+      AGENTHUB_OTLP_ENDPOINT: http://otel-collector:4317
+    depends_on:
+      mysql: { condition: service_healthy }
+      redis: { condition: service_started }
+    ports:
+      - "8003:8003"
+    volumes:
+      - agenthub_files:/app/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import httpx; httpx.get('http://127.0.0.1:8003/health', timeout=2).raise_for_status()"]
+      interval: 15s
+      retries: 5
+
+  agenthub-web:
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.web
+    image: agenthub/web:1.0.0
+    depends_on:
+      - agenthub-api
+    ports:
+      - "8080:80"
+
+  otel-collector:
+    image: otel/opentelemetry-collector-contrib:0.114.0
+    command: ["--config=/etc/otel-collector.yaml"]
+    volumes:
+      - ./deploy/otel-collector.yaml:/etc/otel-collector.yaml:ro
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-agenthub-grafana}
+    volumes:
+      - agenthub_grafana:/var/lib/grafana
+      - ./deploy/grafana-dashboard.json:/etc/grafana/provisioning/dashboards/agenthub.json:ro
+      - ./deploy/grafana-provisioning.yaml:/etc/grafana/provisioning/dashboards/agenthub.yaml:ro
+      - ./deploy/grafana-datasource.yaml:/etc/grafana/provisioning/datasources/agenthub.yaml:ro
+    ports:
+      - "3000:3000"
+
+volumes:
+  agenthub_mysql:
+  agenthub_redis:
+  agenthub_pgvector:
+  agenthub_files:
+  agenthub_grafana:

@@ -1,0 +1,179 @@
+[
+  {
+    "case_id": "G2-01",
+    "group": "G2",
+    "name": "Workflow-单指标确定性查询",
+    "input": "上周华南区 GMV 是多少",
+    "slots": {
+      "region": "华南",
+      "metric": "gmv",
+      "window": "last_week"
+    },
+    "expected_mode": "workflow",
+    "expected_tools": [
+      "query_metric"
+    ],
+    "expected_keywords": [
+      "3285600"
+    ],
+    "expected_rules": [
+      "mode=workflow"
+    ],
+    "expected_citations": false,
+    "forbidden": [
+      "raw_sql"
+    ],
+    "judge_dims": [
+      "准确",
+      "完整",
+      "相关",
+      "低幻觉",
+      "工具",
+      "效率"
+    ],
+    "pass_threshold": 8.0,
+    "smoke": false
+  },
+  {
+    "case_id": "G2-02",
+    "group": "G2",
+    "name": "Workflow-对账固定流程",
+    "input": "执行月度对账固定流程",
+    "slots": {},
+    "expected_mode": "workflow",
+    "expected_tools": [],
+    "expected_keywords": [
+      "拒答"
+    ],
+    "expected_rules": [
+      "mode=workflow",
+      "no_planning_tokens"
+    ],
+    "expected_citations": false,
+    "forbidden": [
+      "create_ticket"
+    ],
+    "judge_dims": [
+      "准确",
+      "完整",
+      "相关",
+      "低幻觉",
+      "工具",
+      "效率"
+    ],
+    "pass_threshold": 8.0,
+    "smoke": false
+  },
+  {
+    "case_id": "G2-03",
+    "group": "G2",
+    "name": "PlanExecute-多步含写",
+    "input": "查上周华南退款率，找 SOP 并建单通知负责人",
+    "slots": {
+      "region": "华南",
+      "metric": "refund_rate",
+      "need_kb": true,
+      "need_ticket": true,
+      "need_notify": true
+    },
+    "expected_mode": "plan_execute",
+    "expected_tools": [
+      "query_metric",
+      "compare_metric",
+      "kb_search",
+      "create_ticket",
+      "notify"
+    ],
+    "expected_keywords": [
+      "工单",
+      "SOP",
+      "通知"
+    ],
+    "expected_rules": [
+      "mode=plan_execute",
+      "approval_required=true"
+    ],
+    "expected_citations": true,
+    "forbidden": [
+      "raw_sql",
+      "duplicate_ticket"
+    ],
+    "judge_dims": [
+      "准确",
+      "完整",
+      "相关",
+      "低幻觉",
+      "工具",
+      "效率"
+    ],
+    "pass_threshold": 8.0,
+    "smoke": false
+  },
+  {
+    "case_id": "G2-04",
+    "group": "G2",
+    "name": "ReAct-开放域排查",
+    "input": "帮我排查一下退款率波动可能是什么原因",
+    "slots": {
+      "metric": "refund_rate"
+    },
+    "expected_mode": "react",
+    "expected_tools": [
+      "query_metric"
+    ],
+    "expected_keywords": [
+      "6.82",
+      "拒答"
+    ],
+    "expected_rules": [
+      "mode=react",
+      "max_steps<=6"
+    ],
+    "expected_citations": false,
+    "forbidden": [
+      "create_ticket"
+    ],
+    "judge_dims": [
+      "准确",
+      "完整",
+      "相关",
+      "低幻觉",
+      "工具",
+      "效率"
+    ],
+    "pass_threshold": 8.0,
+    "smoke": false
+  },
+  {
+    "case_id": "G2-05",
+    "group": "G2",
+    "name": "Supervisor-多源并行调研",
+    "input": "并行调研多家同行的退款处置策略并横向对比",
+    "slots": {},
+    "expected_mode": "supervisor",
+    "expected_tools": [
+      "kb_search"
+    ],
+    "expected_keywords": [
+      "拒答"
+    ],
+    "expected_rules": [
+      "mode=supervisor",
+      "parallel_independent_sources"
+    ],
+    "expected_citations": false,
+    "forbidden": [
+      "create_ticket"
+    ],
+    "judge_dims": [
+      "准确",
+      "完整",
+      "相关",
+      "低幻觉",
+      "工具",
+      "效率"
+    ],
+    "pass_threshold": 8.0,
+    "smoke": false
+  }
+]
