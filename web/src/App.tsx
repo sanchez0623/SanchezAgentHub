@@ -89,9 +89,13 @@ function GlobalApprovalDrawer() {
 
   const decide = async (decision: 'approve' | 'reject') => {
     if (!pending) return
+    if (!pending.approval_id) {
+      message.error('缺少 approval_id，请前往「人审待办」页面处理该审批单')
+      return
+    }
     setSubmitting(true)
     try {
-      await api('/api/approvals/decide', {
+      const res = await api(`/api/approvals/decide?approval_id=${encodeURIComponent(pending.approval_id)}`, {
         method: 'POST',
         body: JSON.stringify({ decision, note }),
       })
@@ -99,7 +103,9 @@ function GlobalApprovalDrawer() {
       setPending(null)
       setNote('')
       refreshCount()
-      window.dispatchEvent(new CustomEvent('agenthub:approval-resolved', { detail: { decision } }))
+      window.dispatchEvent(new CustomEvent('agenthub:approval-resolved', {
+        detail: { decision, thread_id: res?.thread_id || pending.thread_id || '' },
+      }))
     } catch (e: any) {
       message.error(e.message)
     } finally {

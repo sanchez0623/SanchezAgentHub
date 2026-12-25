@@ -48,6 +48,8 @@ def list_approvals(
                 "args": r.args_json,
                 "reason": r.reason,
                 "status": r.status,
+                "decision_by": r.decision_by,
+                "decision_note": r.decision_note,
                 "created_at": str(r.created_at),
             }
             for r in rows

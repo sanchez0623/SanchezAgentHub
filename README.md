@@ -1,4 +1,4 @@
-# AgentHub · 企业内部智能体平台（v1.0.0）
+# AgentHub · 企业内部智能体平台（v1.0.1）
 
 > 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
 
@@ -171,5 +171,7 @@ DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点�
 ---
 
 ## 8. 版本
+
+**v1.0.1** — 修复人审批准 422（前端补传 query 参数 `approval_id`）与审批恢复事件回放链路（按 `thread_id` 拉取并携带 Bearer Token），审批列表补充 `decision_by` / `decision_note` 返回字段。
 
 **v1.0.0** — 全栈实现完成：L1 网关 + L2 显式状态机与四模式 + L3 八个可复用能力组件 + 运营哨兵闭环 + 29 条评测与 CI 门禁 + 10 页面 Console + Compose 一键部署 + 12 条 ADR。

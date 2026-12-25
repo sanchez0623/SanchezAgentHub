@@ -5,7 +5,7 @@ import {
 import {
   ClockCircleOutlined, LinkOutlined, PlusOutlined, RobotOutlined, SendOutlined, StopOutlined, UserOutlined,
 } from '@ant-design/icons'
-import { api, streamChat, type SSEFrame } from '../api/client'
+import { api, getToken, streamChat, type SSEFrame } from '../api/client'
 import { COLORS } from '../theme'
 import { useApproval, useAuth } from '../App'
 
@@ -223,11 +223,13 @@ export default function ChatPage({ defaultMode }: { defaultMode: string }) {
   // 人审决策后追加后端返回的恢复事件（approval_result → step → token → done）
   useEffect(() => {
     const onResolved = async (e: Event) => {
-      const { decision } = (e as CustomEvent).detail || {}
-      const tid = traceId
+      const { decision, thread_id } = (e as CustomEvent).detail || {}
+      const tid = thread_id || ''
       if (!tid) return
       try {
-        const res = await fetch(`/api/chat/resume/${tid}`)
+        const res = await fetch(`/api/chat/resume/${encodeURIComponent(tid)}`, {
+          headers: { Authorization: `Bearer ${getToken()}` },
+        })
         if (!res.ok || !res.body) return
         const reader = res.body.getReader()
         const dec = new TextDecoder()

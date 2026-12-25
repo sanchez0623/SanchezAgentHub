@@ -35,7 +35,7 @@ export default function ApprovalsPage() {
     if (!selected) return
     setLoading(true)
     try {
-      const res = await api('/api/approvals/decide', {
+      const res = await api(`/api/approvals/decide?approval_id=${encodeURIComponent(selected.approval_id)}`, {
         method: 'POST',
         body: JSON.stringify({ decision, note }),
       })
