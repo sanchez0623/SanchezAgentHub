@@ -100,6 +100,13 @@ CREATE TABLE IF NOT EXISTS embedding_profile (
   KEY idx_profile_status_collection (status, collection)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
+CREATE TABLE IF NOT EXISTS knowledge_base (
+  kb_id        VARCHAR(64) PRIMARY KEY,
+  name         VARCHAR(128) NOT NULL,
+  description  VARCHAR(512) DEFAULT '',
+  created_at   DATETIME(3) NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 CREATE TABLE IF NOT EXISTS knowledge_doc (
   doc_id          CHAR(36) PRIMARY KEY,
   kb_id           VARCHAR(64) NOT NULL,
@@ -111,7 +118,9 @@ CREATE TABLE IF NOT EXISTS knowledge_doc (
   effective_to    VARCHAR(16) DEFAULT '2099-12-31',
   source_uri      VARCHAR(512) DEFAULT '',
   enabled         TINYINT(1) DEFAULT 1,
+  status          VARCHAR(16) DEFAULT 'embedded',
   created_at      DATETIME(3) NOT NULL,
+  updated_at      DATETIME(3) DEFAULT NULL,
   KEY idx_kb_dept_level (kb_id, dept, security_level)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 

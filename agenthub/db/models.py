@@ -133,6 +133,17 @@ class EmbeddingProfileRow(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
 
 
+class KnowledgeBase(Base):
+    """知识库实体：即使尚未上传文档也能被创建与列出。"""
+
+    __tablename__ = "knowledge_base"
+
+    kb_id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(128), nullable=False)
+    description: Mapped[str] = mapped_column(String(512), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
 class KnowledgeDoc(Base):
     __tablename__ = "knowledge_doc"
     __table_args__ = (Index("idx_kb_dept_level", "kb_id", "dept", "security_level"),)
@@ -147,7 +158,9 @@ class KnowledgeDoc(Base):
     effective_to: Mapped[str] = mapped_column(String(16), default="2099-12-31")
     source_uri: Mapped[str] = mapped_column(String(512), default="")
     enabled: Mapped[bool] = mapped_column(default=True)
+    status: Mapped[str] = mapped_column(String(16), default="embedded", nullable=False)  # embedded | failed
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 
 
 class KnowledgeChunk(Base):

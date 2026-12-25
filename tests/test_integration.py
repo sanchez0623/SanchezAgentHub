@@ -358,3 +358,104 @@ def test_it12_eval_ab_error_keeps_partial_and_releases_lock(client, monkeypatch)
             break
         time.sleep(0.05)
     assert body and body["status"] == "done"
+
+
+def test_it13_kb_management_lifecycle(client):
+    """知识库新建 → 上传 → 列表/分片 → 编辑重嵌 → 上下架 → 重嵌 → 删除全链路与权限边界。"""
+    admin_h = _headers(client, "admin", "admin123")
+    user_h = _headers(client)
+
+    # 新建知识库（空库也可列出），重复创建 409，普通用户 403，非法 kb_id 422
+    created = client.post(
+        "/api/kb/databases", headers=admin_h,
+        json={"kb_id": "ops-field", "name": "一线实战手册", "description": "门店一线处置规范"},
+    )
+    assert created.status_code == 201, created.text
+    assert created.json()["doc_count"] == 0
+    assert client.post("/api/kb/databases", headers=admin_h, json={"kb_id": "ops-field", "name": "重复"}).status_code == 409
+    assert client.post("/api/kb/databases", headers=user_h, json={"kb_id": "ops-hack", "name": "越权"}).status_code == 403
+    assert client.post("/api/kb/databases", headers=admin_h, json={"kb_id": "bad id!", "name": "x"}).status_code == 422
+    dbs = client.get("/api/kb/databases", headers=user_h).json()["items"]
+    assert any(d["kb_id"] == "ops-field" and d["name"] == "一线实战手册" and d["doc_count"] == 0 for d in dbs)
+
+    # 上传文档到新建知识库（含有效期）
+    upload = client.post(
+        "/api/kb/upload",
+        headers=admin_h,
+        files={"file": ("field-guide.md", "一线补货异常处置：当门店库存低于阈值时，由店长发起补货复核并通知区域仓配。".encode(), "text/markdown")},
+        data={
+            "kb_id": "ops-field", "title": "一线补货异常处置规范", "dept": "ALL", "security_level": "L1",
+            "effective_from": "2026-01-01", "effective_to": "2099-12-31",
+        },
+    )
+    assert upload.status_code == 200, upload.text
+    doc_id = upload.json()["doc_id"]
+    assert upload.json()["chunks"] >= 1 and upload.json()["status"] == "embedded"
+
+    # 文档列表 / 详情 / 分片
+    docs = client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-field"}).json()["items"]
+    assert len(docs) == 1 and docs[0]["doc_id"] == doc_id
+    assert docs[0]["chunk_count"] >= 1 and docs[0]["status"] == "embedded" and docs[0]["enabled"] is True
+    assert docs[0]["effective_from"] == "2026-01-01"
+    detail = client.get(f"/api/kb/docs/{doc_id}", headers=admin_h).json()
+    assert "库存低于阈值" in detail["content"]
+    chunks = client.get(f"/api/kb/docs/{doc_id}/chunks", headers=admin_h).json()
+    assert chunks["chunk_count"] == len(chunks["items"]) >= 1
+    assert chunks["items"][0]["chunk_idx"] == 0 and chunks["items"][0]["profile_id"] == "local-hash-256"
+
+    # 写操作仅 Admin；普通用户可读 L1 文档列表；L3 文档对普通用户不可见不可读分片
+    assert client.patch(f"/api/kb/docs/{doc_id}", headers=user_h, json={"title": "越权"}).status_code == 403
+    assert client.post(f"/api/kb/docs/{doc_id}/reembed", headers=user_h).status_code == 403
+    assert client.delete(f"/api/kb/docs/{doc_id}", headers=user_h).status_code == 403
+    assert any(d["doc_id"] == doc_id for d in client.get("/api/kb/docs", headers=user_h, params={"kb_id": "ops-field"}).json()["items"])
+    assert client.get("/api/kb/docs/sop-confidential-pricing/chunks", headers=user_h).status_code == 403
+    assert not any(d["doc_id"] == "sop-confidential-pricing" for d in client.get("/api/kb/docs", headers=user_h).json()["items"])
+
+    # 编辑标题与正文 → 自动重嵌，检索命中新内容
+    patched = client.patch(
+        f"/api/kb/docs/{doc_id}", headers=admin_h,
+        json={"title": "一线补货异常处置规范 V2", "content": "一线补货异常处置 V2：门店库存低于阈值时先冻结促销，再发起补货复核。"},
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["reembedded"] is True and patched.json()["title"] == "一线补货异常处置规范 V2"
+    hits = client.post(
+        "/api/kb/search", headers=admin_h,
+        json={"query": "门店库存低于阈值冻结促销 补货复核", "kb_id": "ops-field", "top_k": 5},
+    ).json()["hits"]
+    assert any(h["doc_id"] == doc_id for h in hits)
+
+    # 有效期校验
+    bad_dates = client.patch(
+        f"/api/kb/docs/{doc_id}", headers=admin_h,
+        json={"effective_from": "2099-01-01", "effective_to": "2020-01-01"},
+    )
+    assert bad_dates.status_code == 400
+
+    # 下架 → 列表可见但 enabled=False，检索不命中；重新上架恢复
+    off = client.patch(f"/api/kb/docs/{doc_id}", headers=admin_h, json={"enabled": False})
+    assert off.status_code == 200 and off.json()["enabled"] is False
+    off_hits = client.post(
+        "/api/kb/search", headers=admin_h,
+        json={"query": "门店库存低于阈值冻结促销 补货复核", "kb_id": "ops-field", "top_k": 5},
+    ).json()
+    assert not any(h["doc_id"] == doc_id for h in off_hits["hits"])
+    on = client.patch(f"/api/kb/docs/{doc_id}", headers=admin_h, json={"enabled": True})
+    assert on.status_code == 200 and on.json()["enabled"] is True
+
+    # 手动重新嵌入
+    reembed = client.post(f"/api/kb/docs/{doc_id}/reembed", headers=admin_h)
+    assert reembed.status_code == 200, reembed.text
+    assert reembed.json()["chunks"] >= 1 and reembed.json()["status"] == "embedded"
+
+    # 删除 → 文档/分片/检索全部清理，知识库计数归零
+    deleted = client.delete(f"/api/kb/docs/{doc_id}", headers=admin_h)
+    assert deleted.status_code == 200 and deleted.json()["deleted"] is True
+    assert client.get(f"/api/kb/docs/{doc_id}", headers=admin_h).status_code == 404
+    assert client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-field"}).json()["total"] == 0
+    from agenthub.db.models import KnowledgeChunk
+    from agenthub.db.session import get_session
+
+    with get_session() as db:
+        assert db.query(KnowledgeChunk).filter_by(doc_id=doc_id).count() == 0
+    dbs2 = client.get("/api/kb/databases", headers=admin_h).json()["items"]
+    assert any(d["kb_id"] == "ops-field" and d["doc_count"] == 0 and d["chunk_count"] == 0 for d in dbs2)

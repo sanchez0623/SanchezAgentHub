@@ -5,7 +5,7 @@ from datetime import date, timedelta
 
 from sqlalchemy.orm import Session
 
-from agenthub.db.models import Customer, KnowledgeDoc, MetricSnapshot
+from agenthub.db.models import Customer, KnowledgeBase, KnowledgeDoc, MetricSnapshot
 
 
 def iso_week_offset(now: date, weeks_ago: int) -> str:
@@ -141,6 +141,20 @@ def seed_all(db: Session) -> None:
     for item in docs:
         if item["doc_id"] not in doc_ids:
             db.add(KnowledgeDoc(**item))
+
+    bases = [
+        ("ops-sop", "运营 SOP 知识库", "运营处置规范、工单状态机与通知规则"),
+        ("ops-finance", "财务与成本知识库", "仅限财务 Admin 访问的密级文档"),
+    ]
+    base_ids = {b.kb_id for b in db.query(KnowledgeBase).all()}
+    for kb_id, name, desc in bases:
+        if kb_id not in base_ids:
+            db.add(KnowledgeBase(kb_id=kb_id, name=name, description=desc))
+            base_ids.add(kb_id)
+    # 兼容历史库：knowledge_doc 中已出现但未登记元数据的 kb_id 自动补录
+    doc_kb_ids = {r[0] for r in db.query(KnowledgeDoc.kb_id).distinct().all()}
+    for kb_id in sorted(doc_kb_ids - base_ids):
+        db.add(KnowledgeBase(kb_id=kb_id, name=kb_id, description="自动补录"))
 
     customers = [
         ("CUST-0001", "华南优选商贸", "华南", "KA", "陈晓琳", "chenxl@company.internal"),

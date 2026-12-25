@@ -38,27 +38,47 @@ def ingest_doc(db: Session, doc: KnowledgeDoc, *, force: bool = False) -> int:
     }
     embedder = QueryEmbedder(db)
     profile_id = embedder.registry.resolve().profile_id
-    for c in chunks:
-        vec = embedder.embed([doc.title + " " + c.content], security_level=doc.security_level)[0]
-        row = KnowledgeChunk(
-            doc_id=doc.doc_id,
-            kb_id=doc.kb_id,
-            chunk_idx=c.chunk_idx,
-            parent_idx=c.parent_idx,
-            content=c.content,
-            metadata_json={**meta, "parent_idx": c.parent_idx},
-            embedding_json=vec,
-            profile_id=profile_id,
-        )
-        db.add(row)
-        db.flush()
-        get_vector_store().upsert(
-            row.chunk_id,
-            vec,
-            {"kb_id": doc.kb_id, "doc_id": doc.doc_id, "metadata": row.metadata_json, "content": c.content},
-        )
+    try:
+        for c in chunks:
+            vec = embedder.embed([doc.title + " " + c.content], security_level=doc.security_level)[0]
+            row = KnowledgeChunk(
+                doc_id=doc.doc_id,
+                kb_id=doc.kb_id,
+                chunk_idx=c.chunk_idx,
+                parent_idx=c.parent_idx,
+                content=c.content,
+                metadata_json={**meta, "parent_idx": c.parent_idx},
+                embedding_json=vec,
+                profile_id=profile_id,
+            )
+            db.add(row)
+            db.flush()
+            get_vector_store().upsert(
+                row.chunk_id,
+                vec,
+                {"kb_id": doc.kb_id, "doc_id": doc.doc_id, "metadata": row.metadata_json, "content": c.content},
+            )
+    except Exception:
+        # 半成品分片不落库；文档标记 failed 以便管理面识别并重试
+        db.rollback()
+        doc.status = "failed"
+        db.commit()
+        raise
+    doc.status = "embedded"
     db.commit()
     return len(chunks)
+
+
+def remove_doc(db: Session, doc: KnowledgeDoc) -> int:
+    """删除文档及其全部分片与向量索引，返回删除的分片数。"""
+    rows = db.query(KnowledgeChunk).filter_by(doc_id=doc.doc_id).all()
+    store = get_vector_store()
+    for row in rows:
+        store.delete(row.chunk_id)
+        db.delete(row)
+    db.delete(doc)
+    db.commit()
+    return len(rows)
 
 
 def rebuild_index(db: Session) -> int:

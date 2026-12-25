@@ -379,7 +379,7 @@ CREATE TABLE tool_call_log (
 | 人审 | `GET /api/approvals`、`POST /api/approvals/decide` | 限 Admin |
 | 工单 | `GET/POST /api/tickets`、`PUT /api/tickets/{id}/status` | 状态机 |
 | 审计 | `GET /api/audit` | 限 Admin |
-| 知识库 | `/api/kb/databases`、`/upload`、`/search`、`/eval`、`/stats` | 知识库管理到召回评测 |
+| 知识库 | `/api/kb/databases`（GET/POST）、`/docs`、`/docs/{id}`（GET/PATCH/DELETE）、`/docs/{id}/chunks`、`/docs/{id}/reembed`、`/upload`、`/search`、`/eval`、`/stats` | 知识库管理到召回评测 |
 | 评测 | `/api/eval/run`、`/progress/{taskId}`、`/reports`、`/export` | 评测运行、进度、报告与导出 |
 | 指标 | `GET /api/metrics/overview` | P95 / 单次成本 / 评测综合分 |
 | MCP | `/mcp` | 暴露 CRM / 知识库工具 |

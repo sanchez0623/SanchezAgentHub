@@ -43,11 +43,19 @@ def get_engine():
 
 
 def _ensure_legacy_columns(engine) -> None:
-    """旧库平滑升级：补齐 5.8 节新增的 knowledge_chunk.profile_id 列。"""
-    cols = {c["name"] for c in inspect(engine).get_columns("knowledge_chunk")}
-    if "profile_id" not in cols:
+    """旧库平滑升级：补齐后续版本新增的列，避免已有 SQLite/MySQL 库升级失败。"""
+    chunk_cols = {c["name"] for c in inspect(engine).get_columns("knowledge_chunk")}
+    if "profile_id" not in chunk_cols:
         with engine.begin() as conn:
             conn.execute(text("ALTER TABLE knowledge_chunk ADD COLUMN profile_id VARCHAR(64) DEFAULT 'local-hash-256'"))
+
+    doc_cols = {c["name"] for c in inspect(engine).get_columns("knowledge_doc")}
+    with engine.begin() as conn:
+        if "status" not in doc_cols:
+            conn.execute(text("ALTER TABLE knowledge_doc ADD COLUMN status VARCHAR(16) DEFAULT 'embedded'"))
+        if "updated_at" not in doc_cols:
+            conn.execute(text("ALTER TABLE knowledge_doc ADD COLUMN updated_at DATETIME"))
+            conn.execute(text("UPDATE knowledge_doc SET updated_at = created_at WHERE updated_at IS NULL"))
 
 
 def init_db() -> None:

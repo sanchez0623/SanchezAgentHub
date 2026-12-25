@@ -1,6 +1,7 @@
-"""知识库接口：库列表、上传解析、检索调试、召回评测与统计。"""
+"""知识库接口：库列表/新建、上传解析、文档管理（列表/分片/编辑/重嵌/上下架/删除）、检索调试、召回评测与统计。"""
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
@@ -8,13 +9,18 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from agenthub.api.deps import get_db
-from agenthub.db.models import KnowledgeChunk, KnowledgeDoc
+from agenthub.api.deps import get_cache, get_db
+from agenthub.cache.layers import CacheLayers
+from agenthub.db.models import KnowledgeBase, KnowledgeChunk, KnowledgeDoc, utcnow
 from agenthub.gateway.auth import Principal, get_current_principal, require_admin
-from agenthub.rag.ingest import ingest_all, ingest_doc
+from agenthub.rag.ingest import ingest_all, ingest_doc, remove_doc
 from agenthub.rag.retriever import HybridRetriever
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge"])
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_SECURITY_LEVELS = {"L1", "L2", "L3"}
+_EMBEDDING_MODEL_LABEL = "bge-m3 (本地确定性向量替身)"
 
 
 class SearchRequest(BaseModel):
@@ -27,29 +33,307 @@ class SearchRequest(BaseModel):
     threshold: float | None = None
 
 
+class CreateDatabaseRequest(BaseModel):
+    kb_id: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+    name: str = Field(min_length=1, max_length=128)
+    description: str = Field(default="", max_length=512)
+
+
+class UpdateDocRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    content: str | None = None
+    dept: str | None = Field(default=None, max_length=64)
+    security_level: str | None = None
+    effective_from: str | None = None
+    effective_to: str | None = None
+    enabled: bool | None = None
+
+
+def _iso(value) -> str:
+    return value.isoformat() if value else ""
+
+
+def _validate_effective(effective_from: str, effective_to: str) -> None:
+    if not _DATE_RE.match(effective_from) or not _DATE_RE.match(effective_to):
+        raise HTTPException(400, "有效期格式须为 YYYY-MM-DD")
+    if effective_from > effective_to:
+        raise HTTPException(400, "生效日期不能晚于失效日期")
+
+
+def _can_read_doc(doc: KnowledgeDoc, principal: Principal) -> bool:
+    if principal.role == "admin":
+        return True
+    if doc.security_level not in principal.allowed_security_levels():
+        return False
+    return doc.dept in ("ALL", principal.dept)
+
+
+def _get_doc_or_404(db: Session, doc_id: str) -> KnowledgeDoc:
+    doc = db.get(KnowledgeDoc, doc_id)
+    if doc is None:
+        raise HTTPException(404, f"文档不存在：{doc_id}")
+    return doc
+
+
+def _doc_summary(doc: KnowledgeDoc, chunk_count: int) -> dict:
+    return {
+        "doc_id": doc.doc_id,
+        "kb_id": doc.kb_id,
+        "title": doc.title,
+        "dept": doc.dept,
+        "security_level": doc.security_level,
+        "effective_from": doc.effective_from,
+        "effective_to": doc.effective_to,
+        "source_uri": doc.source_uri,
+        "enabled": bool(doc.enabled),
+        "status": doc.status or "embedded",
+        "chunk_count": int(chunk_count),
+        "created_at": _iso(doc.created_at),
+        "updated_at": _iso(doc.updated_at or doc.created_at),
+    }
+
+
 @router.get("/databases")
 def databases(
     principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> dict:
-    ingest_all(db)
-    rows = (
+    bases = db.query(KnowledgeBase).order_by(KnowledgeBase.created_at).all()
+    doc_rows = (
         db.query(KnowledgeDoc.kb_id, func.count(KnowledgeDoc.doc_id))
         .filter(KnowledgeDoc.enabled.is_(True))
         .group_by(KnowledgeDoc.kb_id)
         .all()
     )
-    return {
-        "items": [
+    chunk_rows = (
+        db.query(KnowledgeDoc.kb_id, func.count(KnowledgeChunk.chunk_id))
+        .join(KnowledgeChunk, KnowledgeChunk.doc_id == KnowledgeDoc.doc_id)
+        .filter(KnowledgeDoc.enabled.is_(True))
+        .group_by(KnowledgeDoc.kb_id)
+        .all()
+    )
+    doc_counts = {kb: int(cnt) for kb, cnt in doc_rows}
+    chunk_counts = {kb: int(cnt) for kb, cnt in chunk_rows}
+
+    items: list[dict] = []
+    seen: set[str] = set()
+    for base in bases:
+        seen.add(base.kb_id)
+        items.append(
+            {
+                "kb_id": base.kb_id,
+                "name": base.name,
+                "description": base.description,
+                "doc_count": doc_counts.get(base.kb_id, 0),
+                "chunk_count": chunk_counts.get(base.kb_id, 0),
+                "embedding_model": _EMBEDDING_MODEL_LABEL,
+            }
+        )
+    # 兼容历史数据：文档里出现但未登记元数据的 kb_id 也列出
+    for kb in sorted(set(doc_counts) | set(chunk_counts)):
+        if kb in seen:
+            continue
+        items.append(
             {
                 "kb_id": kb,
-                "doc_count": int(cnt),
-                "chunk_count": int(db.query(KnowledgeChunk).filter_by(kb_id=kb).count()),
-                "embedding_model": "bge-m3 (本地确定性向量替身)",
+                "name": kb,
+                "description": "",
+                "doc_count": doc_counts.get(kb, 0),
+                "chunk_count": chunk_counts.get(kb, 0),
+                "embedding_model": _EMBEDDING_MODEL_LABEL,
             }
-            for kb, cnt in rows
-        ]
+        )
+    return {"items": items}
+
+
+@router.post("/databases", status_code=201)
+def create_database(
+    body: CreateDatabaseRequest,
+    principal: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> dict:
+    if db.get(KnowledgeBase, body.kb_id) is not None:
+        raise HTTPException(409, f"知识库 {body.kb_id} 已存在")
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "知识库名称不能为空")
+    base = KnowledgeBase(kb_id=body.kb_id, name=name, description=body.description.strip())
+    db.add(base)
+    db.commit()
+    return {
+        "kb_id": base.kb_id,
+        "name": base.name,
+        "description": base.description,
+        "doc_count": 0,
+        "chunk_count": 0,
     }
+
+
+@router.get("/docs")
+def list_docs(
+    kb_id: str | None = None,
+    include_disabled: bool = True,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    query = db.query(KnowledgeDoc)
+    if kb_id:
+        query = query.filter(KnowledgeDoc.kb_id == kb_id)
+    if not include_disabled:
+        query = query.filter(KnowledgeDoc.enabled.is_(True))
+    docs = query.order_by(KnowledgeDoc.updated_at.desc(), KnowledgeDoc.created_at.desc()).all()
+    if principal.role != "admin":
+        docs = [d for d in docs if _can_read_doc(d, principal)]
+
+    doc_ids = [d.doc_id for d in docs]
+    chunk_counts: dict[str, int] = {}
+    if doc_ids:
+        rows = (
+            db.query(KnowledgeChunk.doc_id, func.count(KnowledgeChunk.chunk_id))
+            .filter(KnowledgeChunk.doc_id.in_(doc_ids))
+            .group_by(KnowledgeChunk.doc_id)
+            .all()
+        )
+        chunk_counts = {doc_id: int(cnt) for doc_id, cnt in rows}
+    items = [_doc_summary(d, chunk_counts.get(d.doc_id, 0)) for d in docs]
+    return {"items": items, "total": len(items)}
+
+
+@router.get("/docs/{doc_id}")
+def get_doc(
+    doc_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    doc = _get_doc_or_404(db, doc_id)
+    if not _can_read_doc(doc, principal):
+        raise HTTPException(403, "无权查看该文档")
+    chunk_count = db.query(KnowledgeChunk).filter_by(doc_id=doc.doc_id).count()
+    data = _doc_summary(doc, chunk_count)
+    data["content"] = doc.content
+    return data
+
+
+@router.get("/docs/{doc_id}/chunks")
+def list_doc_chunks(
+    doc_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    doc = _get_doc_or_404(db, doc_id)
+    if not _can_read_doc(doc, principal):
+        raise HTTPException(403, "无权查看该文档分片")
+    rows = (
+        db.query(KnowledgeChunk)
+        .filter_by(doc_id=doc.doc_id)
+        .order_by(KnowledgeChunk.chunk_idx)
+        .all()
+    )
+    return {
+        "doc_id": doc.doc_id,
+        "title": doc.title,
+        "kb_id": doc.kb_id,
+        "chunk_count": len(rows),
+        "items": [
+            {
+                "chunk_id": r.chunk_id,
+                "chunk_idx": r.chunk_idx,
+                "parent_idx": r.parent_idx,
+                "content": r.content,
+                "profile_id": r.profile_id,
+                "created_at": _iso(r.created_at),
+            }
+            for r in rows
+        ],
+    }
+
+
+@router.patch("/docs/{doc_id}")
+def update_doc(
+    doc_id: str,
+    body: UpdateDocRequest,
+    principal: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+    cache: CacheLayers = Depends(get_cache),
+) -> dict:
+    doc = _get_doc_or_404(db, doc_id)
+    data = body.model_dump(exclude_unset=True)
+    for required_field in ("title", "content", "dept", "security_level", "effective_from", "effective_to"):
+        if required_field in data and data[required_field] is None:
+            raise HTTPException(400, f"{required_field} 不能为空")
+
+    if "title" in data:
+        data["title"] = str(data["title"]).strip()
+        if not data["title"]:
+            raise HTTPException(400, "标题不能为空")
+    if "content" in data:
+        data["content"] = str(data["content"]).strip()
+        if not data["content"]:
+            raise HTTPException(400, "文档内容不能为空")
+    if "dept" in data:
+        data["dept"] = str(data["dept"]).strip()
+        if not data["dept"]:
+            raise HTTPException(400, "部门不能为空")
+    if "security_level" in data and data["security_level"] not in _SECURITY_LEVELS:
+        raise HTTPException(400, "security_level 仅支持 L1 / L2 / L3")
+    if "effective_from" in data or "effective_to" in data:
+        _validate_effective(
+            data.get("effective_from", doc.effective_from),
+            data.get("effective_to", doc.effective_to),
+        )
+
+    content_changed = "content" in data and data["content"] != doc.content
+    title_changed = "title" in data and data["title"] != doc.title
+    for field, value in data.items():
+        if field == "enabled":
+            if value is not None:
+                doc.enabled = bool(value)
+            continue
+        setattr(doc, field, value)
+    doc.updated_at = utcnow()
+
+    if content_changed or title_changed:
+        # 标题参与向量化文本，改动后与正文一样需要重嵌并刷新分片元数据
+        chunks = ingest_doc(db, doc, force=True)
+    else:
+        db.commit()
+        chunks = db.query(KnowledgeChunk).filter_by(doc_id=doc.doc_id).count()
+    cache.invalidate("kb")
+
+    result = _doc_summary(doc, chunks)
+    result["reembedded"] = content_changed or title_changed
+    return result
+
+
+@router.post("/docs/{doc_id}/reembed")
+def reembed_doc(
+    doc_id: str,
+    principal: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+    cache: CacheLayers = Depends(get_cache),
+) -> dict:
+    doc = _get_doc_or_404(db, doc_id)
+    try:
+        chunks = ingest_doc(db, doc, force=True)
+    except HTTPException:
+        raise
+    except Exception as exc:  # 嵌入服务/解析异常：文档已落 failed 状态
+        raise HTTPException(500, f"重新嵌入失败：{exc}") from exc
+    cache.invalidate("kb")
+    return {"doc_id": doc.doc_id, "status": doc.status, "chunks": chunks, "enabled": bool(doc.enabled)}
+
+
+@router.delete("/docs/{doc_id}")
+def delete_doc(
+    doc_id: str,
+    principal: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+    cache: CacheLayers = Depends(get_cache),
+) -> dict:
+    doc = _get_doc_or_404(db, doc_id)
+    chunks = remove_doc(db, doc)
+    cache.invalidate("kb")
+    return {"doc_id": doc_id, "deleted": True, "chunks": chunks}
 
 
 @router.post("/upload")
@@ -59,12 +343,18 @@ async def upload(
     kb_id: str = Form("ops-sop"),
     dept: str = Form("ALL"),
     security_level: str = Form("L1"),
+    effective_from: str = Form("2020-01-01"),
+    effective_to: str = Form("2099-12-31"),
     principal: Principal = Depends(require_admin),
     db: Session = Depends(get_db),
+    cache: CacheLayers = Depends(get_cache),
 ) -> dict:
     raw = await file.read()
     if len(raw) > 2 * 1024 * 1024:
         raise HTTPException(413, "文档超过 2MB 限制")
+    if security_level not in _SECURITY_LEVELS:
+        raise HTTPException(400, "security_level 仅支持 L1 / L2 / L3")
+    _validate_effective(effective_from, effective_to)
     name = file.filename or "upload.txt"
     if name.lower().endswith(".pdf"):
         try:
@@ -77,20 +367,27 @@ async def upload(
         text = raw.decode("utf-8", errors="replace")
     if not text.strip():
         raise HTTPException(400, "文档内容为空")
+    if db.get(KnowledgeBase, kb_id) is None:
+        # 显式上传到未登记的知识库时自动登记，列表中可见
+        db.add(KnowledgeBase(kb_id=kb_id, name=kb_id, description="上传自动创建"))
     doc = KnowledgeDoc(
         kb_id=kb_id,
         title=title or name,
         content=text.strip(),
         dept=dept,
         security_level=security_level,
-        effective_from="2020-01-01",
-        effective_to="2099-12-31",
+        effective_from=effective_from,
+        effective_to=effective_to,
         source_uri=f"upload://{kb_id}/{name}",
     )
     db.add(doc)
     db.commit()
-    chunks = ingest_doc(db, doc, force=True)
-    return {"doc_id": doc.doc_id, "title": doc.title, "chunks": chunks}
+    try:
+        chunks = ingest_doc(db, doc, force=True)
+    except Exception as exc:
+        raise HTTPException(500, f"入库失败：{exc}") from exc
+    cache.invalidate("kb")
+    return {"doc_id": doc.doc_id, "title": doc.title, "chunks": chunks, "status": doc.status}
 
 
 @router.post("/search")
