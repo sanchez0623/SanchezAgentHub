@@ -71,7 +71,7 @@ def decide(
     if not row:
         raise HTTPException(404, "审批单不存在")
     if row.status != "pending":
-        raise HTTPException(409, "审批单已决策")
+        raise HTTPException(409, "审批单已决策或已撤回，不可重复操作")
     row.status = "approved" if body.decision == "approve" else "rejected"
     row.decision_by = principal.user_id
     row.decision_note = body.note

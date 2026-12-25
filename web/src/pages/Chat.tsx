@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import {
-  Alert, Badge, Button, Card, Collapse, Empty, Input, Select, Space, Tag, Tooltip, Typography, message,
+  Alert, Badge, Button, Card, Collapse, Empty, Input, Popconfirm, Select, Space, Tag, Tooltip, Typography, message,
 } from 'antd'
 import {
-  ClockCircleOutlined, LinkOutlined, PlusOutlined, RobotOutlined, SendOutlined, StopOutlined, UserOutlined,
+  ClockCircleOutlined, DeleteOutlined, LinkOutlined, PlusOutlined, RobotOutlined, SendOutlined, StopOutlined, UserOutlined,
 } from '@ant-design/icons'
 import { api, getToken, streamChat, type SSEFrame } from '../api/client'
 import { COLORS } from '../theme'
@@ -82,7 +82,7 @@ function summarize(value: any): string {
 
 export default function ChatPage({ defaultMode }: { defaultMode: string }) {
   const { user } = useAuth()
-  const { setPending } = useApproval()
+  const { setPending, refreshCount } = useApproval()
   const [sessions, setSessions] = useState<any[]>([])
   const [sessionQuery, setSessionQuery] = useState('')
   const [sessionId, setSessionId] = useState<string | null>(null)
@@ -97,6 +97,8 @@ export default function ChatPage({ defaultMode }: { defaultMode: string }) {
   const [citations, setCitations] = useState<any[]>([])
   const [showTimeline, setShowTimeline] = useState(true)
   const abortRef = useRef<AbortController | null>(null)
+  const sessionIdRef = useRef<string | null>(sessionId)
+  sessionIdRef.current = sessionId
   const msgBoxRef = useRef<HTMLDivElement>(null)
   const tlBoxRef = useRef<HTMLDivElement>(null)
   const startedRef = useRef<number>(0)
@@ -144,6 +146,23 @@ export default function ChatPage({ defaultMode }: { defaultMode: string }) {
     setEvents([])
     setCitations([])
     setBanner(null)
+  }
+
+  const removeSession = async (sid: string) => {
+    try {
+      const res = await api(`/api/chat/sessions/${encodeURIComponent(sid)}`, { method: 'DELETE' })
+      setSessions((prev) => prev.filter((s) => s.session_id !== sid))
+      if (sessionIdRef.current === sid) {
+        setSessionId(null)
+        setMessages([])
+        setEvents([])
+        setCitations([])
+        setBanner(null)
+      }
+      refreshCount()
+      const n = res?.withdrawn_approvals || 0
+      message.success(n > 0 ? `会话已删除，关联的 ${n} 条待审审批已同步撤回（未执行）` : '会话已删除')
+    } catch (e: any) { message.error(e.message) }
   }
 
   const handleFrame = (frame: SSEFrame) => {
@@ -223,9 +242,20 @@ export default function ChatPage({ defaultMode }: { defaultMode: string }) {
   // 人审决策后追加后端返回的恢复事件（approval_result → step → token → done）
   useEffect(() => {
     const onResolved = async (e: Event) => {
-      const { decision, thread_id } = (e as CustomEvent).detail || {}
-      const tid = thread_id || ''
+      const { decision, thread_id, session_id } = (e as CustomEvent).detail || {}
+      const tid = thread_id || session_id || ''
       if (!tid) return
+      // 仅当当前打开的就是该审批所属会话时回放消息流，避免串写到别的会话窗口
+      if (sessionIdRef.current && session_id && sessionIdRef.current !== session_id) {
+        loadSessions()
+        message.info(`另一会话的人审已${decision === 'approve' ? '批准执行' : '驳回'}，可在左侧打开该会话查看结果`)
+        return
+      }
+      if (!sessionIdRef.current) {
+        loadSessions()
+        message.info(`人审已${decision === 'approve' ? '批准执行' : '驳回'}，请在左侧会话列表打开查看结果`)
+        return
+      }
       try {
         const res = await fetch(`/api/chat/resume/${encodeURIComponent(tid)}`, {
           headers: { Authorization: `Bearer ${getToken()}` },
@@ -313,6 +343,24 @@ export default function ChatPage({ defaultMode }: { defaultMode: string }) {
                         {s.mode}
                       </Tag>
                       <Text type="secondary" style={{ fontSize: 10 }}>{s.created_at?.slice(5, 16)}</Text>
+                      <Popconfirm
+                        title="删除该会话？"
+                        description="将从会话列表移除"
+                        okText="删除"
+                        cancelText="取消"
+                        okButtonProps={{ danger: true }}
+                        onConfirm={(e) => { e?.stopPropagation(); removeSession(s.session_id) }}
+                        onCancel={(e) => e?.stopPropagation()}
+                      >
+                        <Button
+                          type="text"
+                          size="small"
+                          danger
+                          icon={<DeleteOutlined />}
+                          onClick={(e) => e.stopPropagation()}
+                          style={{ marginLeft: 'auto', width: 22, height: 22, minWidth: 22, padding: 0 }}
+                        />
+                      </Popconfirm>
                     </div>
                   </div>
                 )

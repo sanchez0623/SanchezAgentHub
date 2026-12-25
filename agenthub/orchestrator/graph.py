@@ -440,9 +440,13 @@ class AgentGraph:
         if decision != "approve":
             state["status"] = "rejected"
             state["error"] = {"code": "APPROVAL_REJECTED", "message": note or "人审驳回，写操作未执行"}
+            state["error_message"] = (
+                f"人审已驳回，写操作未执行（未创建工单、未发送通知）。审批意见：{note}"
+                if note else "人审已驳回，写操作未执行（未创建工单、未发送通知）。"
+            )
             self.cp.save(state["thread_id"], state)
             events.append(_emit("fallback", tid, reason="人审驳回，未执行建单与通知", dead_letter=False))
-            events.append(("done", {"status": "rejected", "trace_id": tid, "session_id": state["session_id"]}))
+            events.extend(self._finalize(state, self._compose_final(state), status="rejected"))
             return events
 
         args = approval.args_json or {}
@@ -458,13 +462,18 @@ class AgentGraph:
             res = state["tool_results"].get(tool, {})
             if res.get("status") != "ok":
                 state["status"] = "failed"
+                err_code = res.get("err_code", "WRITE_FAILED")
                 write_dead_letter(
                     trace_id=tid, session_id=state["session_id"], stage=tool,
-                    err_code=res.get("err_code", "WRITE_FAILED"), payload=targs,
+                    err_code=err_code, payload=targs,
+                )
+                state["error"] = {"code": err_code, "message": f"{tool} 执行失败"}
+                state["error_message"] = (
+                    f"写操作 {tool} 执行失败（错误码 {err_code}），已写入死信队列并终止后续写操作，"
+                    "未完成的工单/通知不会编造结果，请联系管理员排查后重试。"
                 )
                 events.append(_emit("fallback", tid, reason=f"{tool} 失败，落入死信并终止", dead_letter=True))
-                events.append(("error", {"code": res.get("err_code", "WRITE_FAILED"), "message": f"{tool} 执行失败", "trace_id": tid}))
-                self.cp.save(state["thread_id"], state)
+                events.extend(self._finalize(state, self._compose_final(state), status="failed"))
                 return events
             events.append(_emit("step_result", tid, idx=idx, value=res["result"]))
 
@@ -552,7 +561,7 @@ class AgentGraph:
             lines.append("输入中的 PII 已按 Guardrails 规则脱敏为 [MOBILE]。")
         return "\n".join(lines) if lines else "未找到可执行的确定依据，已拒答。"
 
-    def _finalize(self, state: AgentState, final: str) -> Generator[Event, None, None]:
+    def _finalize(self, state: AgentState, final: str, status: str = "done") -> Generator[Event, None, None]:
         tid = state["trace_id"]
         citations = state.get("citations", [])
         guard = self.guards.check_output(final, citations)
@@ -560,14 +569,14 @@ class AgentGraph:
             yield _emit("fallback", tid, reason=f"输出守卫拦截：{guard.detail}", dead_letter=True)
             final = f"输出被安全守卫拦截（{guard.code}），请人工复核。"
         state["final_answer"] = final
-        state["status"] = "done"
+        state["status"] = status
         state["node"] = "finalize"
         self.cp.save(state["thread_id"], state)
         append_message(self.db, state["session_id"], "assistant", final, citations=citations, trace_id=tid)
         for i in range(0, len(final), 80):
             yield "token", {"text": final[i : i + 80], "trace_id": tid}
         yield "done", {
-            "status": "done", "trace_id": tid, "session_id": state["session_id"],
+            "status": status, "trace_id": tid, "session_id": state["session_id"],
             "thread_id": state["thread_id"], "citations": citations, "mode": state["mode"],
         }
 
@@ -592,7 +601,7 @@ def build_initial_state(
     pii_redacted = guard.code == "PII_REDACTED"
     if session_id:
         row = db.query(SessionRow).filter_by(session_id=session_id, user_id=principal.user_id).first()
-        if not row:
+        if not row or row.status == "deleted":
             raise ValueError("会话不存在或无权访问")
     else:
         row = SessionRow(

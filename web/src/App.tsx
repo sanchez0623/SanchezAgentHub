@@ -104,7 +104,11 @@ function GlobalApprovalDrawer() {
       setNote('')
       refreshCount()
       window.dispatchEvent(new CustomEvent('agenthub:approval-resolved', {
-        detail: { decision, thread_id: res?.thread_id || pending.thread_id || '' },
+        detail: {
+          decision,
+          thread_id: res?.thread_id || pending.thread_id || '',
+          session_id: res?.session_id || '',
+        },
       }))
     } catch (e: any) {
       message.error(e.message)

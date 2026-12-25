@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Generator
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import StreamingResponse
@@ -10,8 +11,8 @@ from sqlalchemy.orm import Session
 
 from agenthub.api.deps import get_cache, get_db, get_registry
 from agenthub.cache.layers import CacheLayers
-from agenthub.db.models import MessageRow, SessionRow
-from agenthub.db.repository import cursor_page
+from agenthub.db.models import Approval, MessageRow, SessionRow
+from agenthub.db.repository import audit, cursor_page
 from agenthub.db.session import get_session
 from agenthub.gateway.auth import Principal, get_current_principal
 from agenthub.observability.telemetry import new_trace_id
@@ -82,7 +83,10 @@ def list_sessions(
     principal: Principal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> dict:
-    rows, next_cursor = cursor_page(db, SessionRow, limit=limit, cursor=cursor, user_id=principal.user_id)
+    rows, next_cursor = cursor_page(
+        db, SessionRow, limit=limit, cursor=cursor, user_id=principal.user_id,
+        extra_filters=[SessionRow.status != "deleted"],
+    )
     return {
         "items": [
             {
@@ -108,7 +112,7 @@ def list_messages(
     db: Session = Depends(get_db),
 ) -> dict:
     row = db.query(SessionRow).filter_by(session_id=session_id, user_id=principal.user_id).first()
-    if not row:
+    if not row or row.status == "deleted":
         raise HTTPException(404, "会话不存在或无权访问")
     # 消息游标按 id 升序返回，避免深 OFFSET
     q = db.query(MessageRow).filter(MessageRow.session_id == session_id)
@@ -131,6 +135,52 @@ def list_messages(
             for r in rows
         ],
         "next_cursor": str(rows[-1].id) if len(rows) >= min(limit, 100) else None,
+    }
+
+
+@router.delete("/sessions/{session_id}")
+def delete_session(
+    session_id: str,
+    principal: Principal = Depends(get_current_principal),
+    db: Session = Depends(get_db),
+) -> dict:
+    """软删除会话：隐藏会话视图；关联待审审批联动撤回（不物理删除），已审记录与审计完整保留。"""
+    principal.require("chat:use")
+    row = db.query(SessionRow).filter_by(session_id=session_id, user_id=principal.user_id).first()
+    if not row or row.status == "deleted":
+        raise HTTPException(404, "会话不存在或无权访问")
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    pending_rows = (
+        db.query(Approval)
+        .filter_by(session_id=session_id, status="pending")
+        .with_for_update()
+        .all()
+    )
+    for ap in pending_rows:
+        ap.status = "cancelled"
+        ap.decision_by = principal.user_id
+        ap.decision_note = "会话已删除，发起人撤回审批（未执行写操作）"
+        ap.decided_at = now
+
+    row.status = "deleted"
+    db.commit()
+    audit(
+        db,
+        action="chat.session.delete",
+        user_id=principal.user_id,
+        role=principal.role,
+        resource=session_id,
+        detail={
+            "title": row.title,
+            "withdrawn_approvals": len(pending_rows),
+            "approval_ids": [ap.approval_id for ap in pending_rows],
+        },
+    )
+    return {
+        "session_id": session_id,
+        "deleted": True,
+        "withdrawn_approvals": len(pending_rows),
     }
 
 

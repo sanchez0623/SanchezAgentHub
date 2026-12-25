@@ -19,13 +19,14 @@ export default function ApprovalsPage() {
   const load = useCallback(async () => {
     setError('')
     try {
-      const [p, a, r] = await Promise.all([
+      const [p, a, r, c] = await Promise.all([
         api('/api/approvals?status=pending'),
         api('/api/approvals?status=approved'),
         api('/api/approvals?status=rejected'),
+        api('/api/approvals?status=cancelled'),
       ])
       setPending(p.items || [])
-      setDecided([...(a.items || []), ...(r.items || [])])
+      setDecided([...(a.items || []), ...(r.items || []), ...(c.items || [])])
     } catch (e: any) { setError(e.message) }
   }, [])
 
@@ -90,7 +91,11 @@ export default function ApprovalsPage() {
                     onRow={(r) => ({ onClick: () => setSelected(r) })}
                     columns={[
                       { title: '动作', dataIndex: 'action' },
-                      { title: '状态', dataIndex: 'status', render: (v) => <Tag color={v === 'approved' ? 'success' : 'error'}>{v}</Tag> },
+                      { title: '状态', dataIndex: 'status', render: (v) => (
+                        <Tag color={v === 'approved' ? 'success' : v === 'cancelled' ? 'default' : 'error'}>
+                          {v === 'approved' ? '已批准' : v === 'cancelled' ? '已撤回' : '已驳回'}
+                        </Tag>
+                      ) },
                       { title: '决策人', dataIndex: 'decision_by' },
                     ]}
                   />,
