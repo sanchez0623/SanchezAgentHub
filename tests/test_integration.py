@@ -666,3 +666,32 @@ def test_it16_kb_async_ingest_recovery_and_guard(client, monkeypatch):
         assert client.delete(f"/api/kb/docs/{did}", headers=admin_h).status_code == 200
     with get_session() as db:
         assert db.query(KnowledgeChunk).filter_by(doc_id=doc_id).count() == 0
+
+
+def test_it18_eval_auto_approve_marks_approval_decided(db):
+    """回归：评测 auto_approve 直接 resume 时审批单必须落 approved，不能残留 pending。"""
+    from agenthub.db.models import EvalCase
+    from agenthub.eval.runner import _run_one
+
+    row = EvalCase(
+        case_code="IT-18",
+        name="IT-18 评测自动批准落库",
+        group_name="G1",
+        query="帮我看下上周华南区退款率，比上上周高的话，从知识库找对应 SOP，建个跟进工单并通知负责人。",
+        expected_mode="plan_execute",
+        expected_tools_json=["query_metric", "compare_metric", "kb_search", "create_ticket", "notify"],
+    )
+    db.add(row)
+    db.commit()
+
+    actual, _ = _run_one(db, row, mode=None, enable_rag=True, auto_approve=True)
+    assert not actual["error"], actual["answer"]
+
+    db.expire_all()
+    approvals = db.query(Approval).all()
+    assert len(approvals) == 1, f"应只产生 1 条审批单，实际 {len(approvals)}"
+    ap = approvals[0]
+    assert ap.status == "approved", f"评测自动批准后审批单仍为 {ap.status}"
+    assert ap.decision_by == "eval-admin" and ap.decided_at is not None
+    assert db.query(Ticket).filter_by(session_id=ap.session_id).count() == 1
+    assert db.query(Approval).filter_by(status="pending").count() == 0

@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 
 from agenthub.cache.layers import CacheLayers
 from agenthub.context.memory import ContextManager, extract_slots
-from agenthub.db.models import Approval, SessionRow
+from agenthub.db.models import Approval, SessionRow, utcnow
 from agenthub.db.repository import append_message
 from agenthub.gateway.auth import Principal
 from agenthub.guardrails.guards import Guardrails
@@ -419,6 +419,16 @@ class AgentGraph:
         state["approvals"].append({"approval_id": approval.approval_id, "action": approval.action, "status": "pending"})
         return approval
 
+    def _decide_approval(self, approval: Approval, *, decision: str, note: str, decided_by: str) -> None:
+        """审批单落终态（幂等）：HTTP 路由已落库时跳过，评测等直接 resume 的调用方由此兜底。"""
+        if approval.status != "pending":
+            return
+        approval.status = "approved" if decision == "approve" else "rejected"
+        approval.decision_by = decided_by
+        approval.decision_note = note
+        approval.decided_at = utcnow()
+        self.db.commit()
+
     def resume_from_approval(
         self,
         approval: Approval,
@@ -431,6 +441,8 @@ class AgentGraph:
         state: AgentState = cast(AgentState, self.cp.load_latest(approval.thread_id))
         if not state:
             return [("error", {"code": "CHECKPOINT_MISSING", "message": "checkpoint 丢失，无法恢复"})]
+        # 决策落库：无论调用方是 HTTP 路由还是评测运行器，审批单都不能停留在 pending
+        self._decide_approval(approval, decision=decision, note=note, decided_by=decided_by)
         tid = state["trace_id"]
         events: list[Event] = []
         events.append(

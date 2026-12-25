@@ -1,4 +1,4 @@
-# AgentHub · 企业内部智能体平台（v1.1.4）
+# AgentHub · 企业内部智能体平台（v1.1.5）
 
 > 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
 
@@ -171,6 +171,8 @@ DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点�
 ---
 
 ## 8. 版本
+
+**v1.1.5** — 修复评测自动批准后审批单残留 `pending`：`auto_approve` 路径直接调用 `resume_from_approval`，写操作（建跟进工单 + 通知负责人）已执行但 `approval.status` 未落终态，导致「人审待办」堆积一批其实已执行完的幽灵审批、工单与审批状态不一致；现将决策落库下沉到 `AgentGraph.resume_from_approval`（幂等，HTTP 路由与评测运行器共用），任意调用方都不会再让审批单停留在 `pending`。新增 IT-18 覆盖评测自动批准后的审批状态、决策人与工单归属。
 
 **v1.1.4** — 修复 PDF 上传报「PDF 解析失败：No module named 'fitz'」：`requirements.txt` 与 `pyproject.toml` 补充声明 `PyMuPDF>=1.24` 并重建 API 镜像（此前运行镜像未安装 PyMuPDF，PDF 文档全部无法解析入库）；新增 IT-17 依赖声明回归，防止依赖清单再次漏项。
 
