@@ -19,6 +19,22 @@ def _sse_events(resp):
     return [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
 
 
+def _wait_doc(client, headers, doc_id, timeout=20.0):
+    """轮询文档详情直到异步入库任务进入终态（embedded / failed）。"""
+    import time
+
+    deadline = time.monotonic() + timeout
+    last = None
+    while time.monotonic() < deadline:
+        r = client.get(f"/api/kb/docs/{doc_id}", headers=headers)
+        if r.status_code == 200:
+            last = r.json()
+            if last["status"] in {"embedded", "failed"}:
+                return last
+        time.sleep(0.1)
+    raise AssertionError(f"文档 {doc_id} 未在 {timeout}s 内完成解析，最后状态：{last}")
+
+
 def test_it01_trace_id_consistent(client, user_principal):
     """网关 → 编排 → 工具全链路：trace_id 在 SSE、tool_call_log、审计一致。"""
     h = _headers(client)
@@ -388,9 +404,12 @@ def test_it13_kb_management_lifecycle(client):
             "effective_from": "2026-01-01", "effective_to": "2099-12-31",
         },
     )
-    assert upload.status_code == 200, upload.text
+    assert upload.status_code == 202, upload.text
     doc_id = upload.json()["doc_id"]
-    assert upload.json()["chunks"] >= 1 and upload.json()["status"] == "embedded"
+    assert upload.json()["status"] == "pending"
+    # 异步入库：轮询至 embedded 后分片/检索就绪
+    finished = _wait_doc(client, admin_h, doc_id)
+    assert finished["status"] == "embedded" and finished["chunk_count"] >= 1
 
     # 文档列表 / 详情 / 分片
     docs = client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-field"}).json()["items"]
@@ -418,6 +437,7 @@ def test_it13_kb_management_lifecycle(client):
     )
     assert patched.status_code == 200, patched.text
     assert patched.json()["reembedded"] is True and patched.json()["title"] == "一线补货异常处置规范 V2"
+    assert _wait_doc(client, admin_h, doc_id)["status"] == "embedded"
     hits = client.post(
         "/api/kb/search", headers=admin_h,
         json={"query": "门店库存低于阈值冻结促销 补货复核", "kb_id": "ops-field", "top_k": 5},
@@ -444,8 +464,9 @@ def test_it13_kb_management_lifecycle(client):
 
     # 手动重新嵌入
     reembed = client.post(f"/api/kb/docs/{doc_id}/reembed", headers=admin_h)
-    assert reembed.status_code == 200, reembed.text
-    assert reembed.json()["chunks"] >= 1 and reembed.json()["status"] == "embedded"
+    assert reembed.status_code == 202, reembed.text
+    assert reembed.json()["status"] == "pending"
+    assert _wait_doc(client, admin_h, doc_id)["status"] == "embedded"
 
     # 删除 → 文档/分片/检索全部清理，知识库计数归零
     deleted = client.delete(f"/api/kb/docs/{doc_id}", headers=admin_h)
@@ -478,13 +499,17 @@ def test_it14_kb_batch_import_and_limits(client, monkeypatch):
         "/api/kb/upload/batch", headers=admin_h, files=files,
         data={"kb_id": "ops-batch", "dept": "ALL", "security_level": "L1", "effective_from": "2026-01-01", "effective_to": "2099-12-31"},
     )
-    assert resp.status_code == 200, resp.text
+    assert resp.status_code == 202, resp.text
     body = resp.json()
     assert (body["total"], body["succeeded"], body["failed"]) == (3, 2, 1)
     by_name = {it["file_name"]: it for it in body["items"]}
-    assert by_name["batch-a.md"]["ok"] and by_name["batch-a.md"]["chunks"] >= 1 and by_name["batch-a.md"]["status"] == "embedded"
+    assert by_name["batch-a.md"]["ok"] and by_name["batch-a.md"]["status"] == "pending" and by_name["batch-a.md"]["chunks"] == 0
     assert by_name["batch-b.txt"]["ok"]
     assert not by_name["batch-empty.txt"]["ok"] and "文档内容为空" in by_name["batch-empty.txt"]["error"]
+    # 异步入库：受理的文档全部完成嵌入后再校验分片与检索
+    for item in body["items"]:
+        if item["ok"]:
+            assert _wait_doc(client, admin_h, item["doc_id"])["status"] == "embedded"
 
     docs = client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-batch"}).json()
     assert docs["total"] == 2 and {d["title"] for d in docs["items"]} == {"batch-a.md", "batch-b.txt"}
@@ -532,13 +557,14 @@ def test_it14_kb_batch_import_and_limits(client, monkeypatch):
         ],
         data={"kb_id": "ops-batch"},
     )
-    assert mixed.status_code == 200, mixed.text
+    assert mixed.status_code == 202, mixed.text
     mb = mixed.json()
     assert mb["succeeded"] == 1 and mb["failed"] == 1
     failed = next(it for it in mb["items"] if not it["ok"])
     assert failed["file_name"] == "too-big.txt" and "文档超过 2MB 限制" in failed["error"]
     ok = next(it for it in mb["items"] if it["ok"])
-    assert ok["file_name"] == "small-ok.md" and ok["chunks"] >= 1
+    assert ok["file_name"] == "small-ok.md" and ok["status"] == "pending"
+    assert _wait_doc(client, admin_h, ok["doc_id"])["status"] == "embedded"
     assert client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-batch"}).json()["total"] == 3
 
 
@@ -552,3 +578,78 @@ def test_it15_nginx_allows_batch_upload_size():
     m = re.search(r"client_max_body_size\s+(\d+)m\s*;", api_block)
     assert m, "nginx /api/ location 缺少 client_max_body_size"
     assert int(m.group(1)) >= 20 * 20  # 单次最多 20 个文件 × 单文件 ≤ 20MB
+
+
+def test_it16_kb_async_ingest_recovery_and_guard(client, monkeypatch):
+    """异步入库：pending→embedded；异常落 failed+error_message 可重嵌恢复；崩溃遗留 processing 启动补偿；进行中禁改。"""
+    from agenthub.db.models import KnowledgeChunk, KnowledgeDoc
+    from agenthub.db.session import get_session
+    from agenthub.rag.ingest_jobs import recover_pending
+    from agenthub.rag.providers import QueryEmbedder
+
+    admin_h = _headers(client, "admin", "admin123")
+    upload = client.post(
+        "/api/kb/upload", headers=admin_h,
+        files={"file": ("async-ok.md", "异步入库测试：西南区仓库盘点差异需在 24 小时内复核并归档。".encode(), "text/markdown")},
+        data={"kb_id": "ops-sop"},
+    )
+    assert upload.status_code == 202, upload.text
+    doc_id = upload.json()["doc_id"]
+    assert upload.json()["status"] == "pending"
+    done = _wait_doc(client, admin_h, doc_id)
+    assert done["status"] == "embedded" and done["chunk_count"] >= 1 and done["error_message"] == ""
+
+    # 嵌入异常 → 落 failed + error_message，不残留半成品分片
+    original_embed = QueryEmbedder.embed
+
+    def broken_embed(self, texts, **kwargs):
+        raise RuntimeError("embed service down")
+
+    monkeypatch.setattr(QueryEmbedder, "embed", broken_embed)
+    failed_upload = client.post(
+        "/api/kb/upload", headers=admin_h,
+        files={"file": ("async-fail.md", "异步失败测试：该文档应因嵌入异常落为失败状态。".encode(), "text/markdown")},
+        data={"kb_id": "ops-sop"},
+    )
+    assert failed_upload.status_code == 202, failed_upload.text
+    failed_id = failed_upload.json()["doc_id"]
+    failed = _wait_doc(client, admin_h, failed_id)
+    assert failed["status"] == "failed" and "embed service down" in failed["error_message"]
+    assert client.get(f"/api/kb/docs/{failed_id}/chunks", headers=admin_h).json()["chunk_count"] == 0
+
+    # 恢复嵌入能力后手动重新嵌入（202 入队）→ 重试成功并清空 error_message
+    monkeypatch.setattr(QueryEmbedder, "embed", original_embed)
+    retry = client.post(f"/api/kb/docs/{failed_id}/reembed", headers=admin_h)
+    assert retry.status_code == 202, retry.text
+    assert retry.json()["status"] == "pending"
+    retried = _wait_doc(client, admin_h, failed_id)
+    assert retried["status"] == "embedded" and retried["chunk_count"] >= 1 and retried["error_message"] == ""
+
+    # 崩溃恢复：遗留 processing 文档经 recover_pending 重置 pending 并重新入队直至 embedded
+    with get_session() as db:
+        crashed = KnowledgeDoc(
+            kb_id="ops-sop", title="崩溃恢复测试",
+            content="崩溃恢复测试文档：服务重启后应自动重新解析并进入已嵌入状态。",
+            status="processing", error_message="",
+        )
+        db.add(crashed)
+        db.commit()
+        crashed_id = crashed.doc_id
+        assert recover_pending(db) >= 1
+    recovered = _wait_doc(client, admin_h, crashed_id)
+    assert recovered["status"] == "embedded" and recovered["chunk_count"] >= 1
+
+    # 进行中文档禁止编辑正文/标题与重复提交重嵌（409）；元数据上下架不受限
+    with get_session() as db:
+        row = db.get(KnowledgeDoc, doc_id)
+        row.status = "processing"
+        db.commit()
+    assert client.patch(f"/api/kb/docs/{doc_id}", headers=admin_h, json={"content": "处理中不可改"}).status_code == 409
+    assert client.post(f"/api/kb/docs/{doc_id}/reembed", headers=admin_h).status_code == 409
+    assert client.patch(f"/api/kb/docs/{doc_id}", headers=admin_h, json={"enabled": False}).status_code == 200
+
+    # 清理
+    for did in (doc_id, failed_id, crashed_id):
+        assert client.delete(f"/api/kb/docs/{did}", headers=admin_h).status_code == 200
+    with get_session() as db:
+        assert db.query(KnowledgeChunk).filter_by(doc_id=doc_id).count() == 0

@@ -13,7 +13,8 @@ from agenthub.api.deps import get_cache, get_db
 from agenthub.cache.layers import CacheLayers
 from agenthub.db.models import KnowledgeBase, KnowledgeChunk, KnowledgeDoc, utcnow
 from agenthub.gateway.auth import Principal, get_current_principal, require_admin
-from agenthub.rag.ingest import ingest_all, ingest_doc, remove_doc
+from agenthub.rag.ingest import ingest_all, remove_doc
+from agenthub.rag.ingest_jobs import enqueue, schedule_doc
 from agenthub.rag.retriever import HybridRetriever
 
 router = APIRouter(prefix="/api/kb", tags=["knowledge"])
@@ -111,6 +112,7 @@ def _doc_summary(doc: KnowledgeDoc, chunk_count: int) -> dict:
         "source_uri": doc.source_uri,
         "enabled": bool(doc.enabled),
         "status": doc.status or "embedded",
+        "error_message": doc.error_message or "",
         "chunk_count": int(chunk_count),
         "created_at": _iso(doc.created_at),
         "updated_at": _iso(doc.updated_at or doc.created_at),
@@ -308,6 +310,9 @@ def update_doc(
 
     content_changed = "content" in data and data["content"] != doc.content
     title_changed = "title" in data and data["title"] != doc.title
+    reembed = content_changed or title_changed
+    if reembed and doc.status in {"pending", "processing"}:
+        raise HTTPException(409, "文档正在解析或嵌入中，请等待完成后再编辑标题/正文")
     for field, value in data.items():
         if field == "enabled":
             if value is not None:
@@ -316,35 +321,31 @@ def update_doc(
         setattr(doc, field, value)
     doc.updated_at = utcnow()
 
-    if content_changed or title_changed:
-        # 标题参与向量化文本，改动后与正文一样需要重嵌并刷新分片元数据
-        chunks = ingest_doc(db, doc, force=True)
+    if reembed:
+        # 标题参与向量化文本，改动后与正文一样需要后台重嵌
+        schedule_doc(db, doc)
+        chunks = db.query(KnowledgeChunk).filter_by(doc_id=doc.doc_id).count()
     else:
         db.commit()
         chunks = db.query(KnowledgeChunk).filter_by(doc_id=doc.doc_id).count()
     cache.invalidate("kb")
 
     result = _doc_summary(doc, chunks)
-    result["reembedded"] = content_changed or title_changed
+    result["reembedded"] = reembed
     return result
 
 
-@router.post("/docs/{doc_id}/reembed")
+@router.post("/docs/{doc_id}/reembed", status_code=202)
 def reembed_doc(
     doc_id: str,
     principal: Principal = Depends(require_admin),
     db: Session = Depends(get_db),
-    cache: CacheLayers = Depends(get_cache),
 ) -> dict:
     doc = _get_doc_or_404(db, doc_id)
-    try:
-        chunks = ingest_doc(db, doc, force=True)
-    except HTTPException:
-        raise
-    except Exception as exc:  # 嵌入服务/解析异常：文档已落 failed 状态
-        raise HTTPException(500, f"重新嵌入失败：{exc}") from exc
-    cache.invalidate("kb")
-    return {"doc_id": doc.doc_id, "status": doc.status, "chunks": chunks, "enabled": bool(doc.enabled)}
+    if doc.status in {"pending", "processing"}:
+        raise HTTPException(409, "文档正在解析或嵌入中，请稍后再试")
+    schedule_doc(db, doc)
+    return {"doc_id": doc.doc_id, "status": doc.status, "message": "已提交后台重新嵌入"}
 
 
 @router.delete("/docs/{doc_id}")
@@ -360,7 +361,7 @@ def delete_doc(
     return {"doc_id": doc_id, "deleted": True, "chunks": chunks}
 
 
-@router.post("/upload")
+@router.post("/upload", status_code=202)
 async def upload(
     file: UploadFile = File(...),
     title: str = Form(""),
@@ -371,7 +372,6 @@ async def upload(
     effective_to: str = Form("2099-12-31"),
     principal: Principal = Depends(require_admin),
     db: Session = Depends(get_db),
-    cache: CacheLayers = Depends(get_cache),
 ) -> dict:
     raw = await file.read()
     if len(raw) > MAX_UPLOAD_BYTES:
@@ -396,18 +396,21 @@ async def upload(
         effective_from=effective_from,
         effective_to=effective_to,
         source_uri=f"upload://{kb_id}/{name}",
+        status="pending",
+        error_message="",
     )
     db.add(doc)
     db.commit()
-    try:
-        chunks = ingest_doc(db, doc, force=True)
-    except Exception as exc:
-        raise HTTPException(500, f"入库失败：{exc}") from exc
-    cache.invalidate("kb")
-    return {"doc_id": doc.doc_id, "title": doc.title, "chunks": chunks, "status": doc.status}
+    enqueue([doc.doc_id])
+    return {
+        "doc_id": doc.doc_id,
+        "title": doc.title,
+        "status": "pending",
+        "message": "已提交后台解析与嵌入",
+    }
 
 
-@router.post("/upload/batch")
+@router.post("/upload/batch", status_code=202)
 async def upload_batch(
     files: list[UploadFile] = File(...),
     kb_id: str = Form("ops-sop"),
@@ -417,9 +420,8 @@ async def upload_batch(
     effective_to: str = Form("2099-12-31"),
     principal: Principal = Depends(require_admin),
     db: Session = Depends(get_db),
-    cache: CacheLayers = Depends(get_cache),
 ) -> dict:
-    """批量导入：逐文件独立解析入库，单篇失败不影响其余文件，返回逐条明细。"""
+    """批量导入：逐文件解析校验后建 pending 文档并统一入队后台嵌入，返回逐条受理明细。"""
     if not files:
         raise HTTPException(400, "请至少选择一个文件")
     if len(files) > MAX_BATCH_FILES:
@@ -432,10 +434,10 @@ async def upload_batch(
         db.commit()
 
     items: list[dict] = []
-    succeeded = 0
+    accepted = 0
+    accepted_ids: list[str] = []
     for file in files:
         name = file.filename or "upload.txt"
-        doc_id = ""
         try:
             raw = await file.read()
             text = _extract_upload_text(raw, name)
@@ -448,20 +450,21 @@ async def upload_batch(
                 effective_from=effective_from,
                 effective_to=effective_to,
                 source_uri=f"upload://{kb_id}/{name}",
+                status="pending",
+                error_message="",
             )
             db.add(doc)
             db.commit()
-            doc_id = doc.doc_id
-            chunks = ingest_doc(db, doc, force=True)
-            succeeded += 1
+            accepted += 1
+            accepted_ids.append(doc.doc_id)
             items.append(
                 {
                     "file_name": name,
                     "ok": True,
-                    "doc_id": doc_id,
+                    "doc_id": doc.doc_id,
                     "title": doc.title,
-                    "chunks": chunks,
-                    "status": doc.status,
+                    "status": "pending",
+                    "chunks": 0,
                 }
             )
         except ValueError as exc:
@@ -471,16 +474,12 @@ async def upload_batch(
                 db.rollback()
             except Exception:
                 pass
-            failed: dict = {"file_name": name, "ok": False, "error": f"入库失败：{exc}"}
-            if doc_id:
-                failed["doc_id"] = doc_id
-            items.append(failed)
-    if succeeded:
-        cache.invalidate("kb")
+            items.append({"file_name": name, "ok": False, "error": f"受理失败：{exc}"})
+    enqueue(accepted_ids)
     return {
         "total": len(items),
-        "succeeded": succeeded,
-        "failed": len(items) - succeeded,
+        "succeeded": accepted,
+        "failed": len(items) - accepted,
         "items": items,
     }
 

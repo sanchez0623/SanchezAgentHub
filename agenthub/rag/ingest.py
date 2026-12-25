@@ -38,6 +38,7 @@ def ingest_doc(db: Session, doc: KnowledgeDoc, *, force: bool = False) -> int:
     }
     embedder = QueryEmbedder(db)
     profile_id = embedder.registry.resolve().profile_id
+    doc_id = doc.doc_id
     try:
         for c in chunks:
             vec = embedder.embed([doc.title + " " + c.content], security_level=doc.security_level)[0]
@@ -58,13 +59,18 @@ def ingest_doc(db: Session, doc: KnowledgeDoc, *, force: bool = False) -> int:
                 vec,
                 {"kb_id": doc.kb_id, "doc_id": doc.doc_id, "metadata": row.metadata_json, "content": c.content},
             )
-    except Exception:
-        # 半成品分片不落库；文档标记 failed 以便管理面识别并重试
+    except Exception as exc:
+        # 半成品分片不落库；文档标记 failed + 原因，供管理面展示与重新嵌入重试
+        message = str(exc).strip()[:500] or exc.__class__.__name__
         db.rollback()
-        doc.status = "failed"
-        db.commit()
+        fresh = db.get(KnowledgeDoc, doc_id)
+        if fresh is not None:
+            fresh.status = "failed"
+            fresh.error_message = message
+            db.commit()
         raise
     doc.status = "embedded"
+    doc.error_message = ""
     db.commit()
     return len(chunks)
 
@@ -88,7 +94,10 @@ def rebuild_index(db: Session) -> int:
 
 
 def ingest_all(db: Session, *, force: bool = False) -> int:
+    """同步补齐尚未分块的历史/种子文档；进行中（pending/processing）文档由异步入库队列负责。"""
     total = 0
     for doc in db.query(KnowledgeDoc).filter_by(enabled=True).all():
+        if doc.status in {"pending", "processing"}:
+            continue
         total += ingest_doc(db, doc, force=force)
     return total

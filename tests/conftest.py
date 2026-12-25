@@ -34,6 +34,10 @@ def _fresh_db(tmp_path: Path) -> None:
     import agenthub.rag.embeddings as embeddings
 
     embeddings._STORE = None
+    # 清理上一用例遗留的后台入库线程/队列，避免跨库污染
+    from agenthub.rag.ingest_jobs import reset_jobs
+
+    reset_jobs()
     init_db()
     from agenthub.api.deps import get_db
     from agenthub.eval.cases import ensure_preset_cases

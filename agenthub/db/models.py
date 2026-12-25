@@ -158,7 +158,8 @@ class KnowledgeDoc(Base):
     effective_to: Mapped[str] = mapped_column(String(16), default="2099-12-31")
     source_uri: Mapped[str] = mapped_column(String(512), default="")
     enabled: Mapped[bool] = mapped_column(default=True)
-    status: Mapped[str] = mapped_column(String(16), default="embedded", nullable=False)  # embedded | failed
+    status: Mapped[str] = mapped_column(String(16), default="embedded", nullable=False)  # pending | processing | embedded | failed
+    error_message: Mapped[str] = mapped_column(String(512), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow, nullable=False)
 

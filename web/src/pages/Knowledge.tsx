@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert, Button, Card, Col, Drawer, Empty, Form, Input, Modal, Popconfirm, Row, Select, Space,
-  Spin, Table, Tag, Typography, Upload, message,
+  Spin, Table, Tag, Tooltip, Typography, Upload, message,
 } from 'antd'
 import { InboxOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
@@ -22,10 +22,19 @@ const DEPT_OPTIONS = ['ALL', '华南', '华东', '华北', '西南', 'FINANCE'].
 
 const fmtTime = (v: string) => (v ? v.replace('T', ' ').slice(0, 19) : '-')
 
+const isActiveDoc = (r: any) => r.status === 'pending' || r.status === 'processing'
+
 const statusTag = (r: any) => {
-  if (r.status === 'failed') return <Tag color="error">解析失败</Tag>
+  if (r.status === 'failed') {
+    return (
+      <Tooltip title={r.error_message || '解析失败'}>
+        <Tag color="error" style={{ cursor: 'help' }}>解析失败</Tag>
+      </Tooltip>
+    )
+  }
   if (r.status === 'embedded') return <Tag color="success">已嵌入</Tag>
-  return <Tag>处理中</Tag>
+  if (r.status === 'processing') return <Tag color="processing">解析中</Tag>
+  return <Tag>待处理</Tag>
 }
 
 export default function KnowledgePage() {
@@ -55,7 +64,11 @@ export default function KnowledgePage() {
 
   const [pendingFiles, setPendingFiles] = useState<any[]>([])
   const [uploading, setUploading] = useState(false)
+  const [uploadProgress, setUploadProgress] = useState<{ done: number; total: number } | null>(null)
   const [uploadResult, setUploadResult] = useState<any | null>(null)
+
+  const prevActiveRef = useRef(false)
+  const pollKbRef = useRef<string | null>(null)
 
   const loadDbs = useCallback(async () => {
     try {
@@ -66,13 +79,17 @@ export default function KnowledgePage() {
     } catch (e: any) { setError(e.message) }
   }, [])
 
-  const loadDocs = useCallback(async (kbId: string | null) => {
+  const loadDocs = useCallback(async (kbId: string | null, silent = false) => {
     if (!kbId) { setDocs([]); return }
-    setLoadingDocs(true)
+    if (!silent) setLoadingDocs(true)
     try {
       const r = await api(`/api/kb/docs?kb_id=${encodeURIComponent(kbId)}`)
       setDocs(r.items || [])
-    } catch (e: any) { setError(e.message) } finally { setLoadingDocs(false) }
+    } catch (e: any) {
+      if (!silent) setError(e.message)
+    } finally {
+      if (!silent) setLoadingDocs(false)
+    }
   }, [])
 
   const refresh = useCallback(async () => {
@@ -82,6 +99,54 @@ export default function KnowledgePage() {
 
   useEffect(() => { loadDbs() }, [loadDbs])
   useEffect(() => { loadDocs(selectedKb) }, [selectedKb, loadDocs])
+
+  const hasActiveDocs = docs.some((d: any) => isActiveDoc(d))
+
+  // 存在 pending/processing 文档时每 2 秒静默轮询，全部进入终态后停止
+  useEffect(() => {
+    if (!selectedKb || !hasActiveDocs) return
+    const timer = setInterval(() => {
+      loadDocs(selectedKb, true)
+      loadDbs()
+    }, 2000)
+    return () => clearInterval(timer)
+  }, [hasActiveDocs, selectedKb, loadDocs, loadDbs])
+
+  // 后台解析全部进入终态时提示成功/失败数量
+  useEffect(() => {
+    if (hasActiveDocs) {
+      pollKbRef.current = selectedKb
+      prevActiveRef.current = true
+      return
+    }
+    if (prevActiveRef.current && pollKbRef.current === selectedKb && docs.length) {
+      const failed = docs.filter((d: any) => d.status === 'failed').length
+      if (failed > 0) {
+        message.warning(`后台解析完成：成功 ${docs.length - failed} 个，失败 ${failed} 个（悬停失败标签查看原因）`)
+      } else {
+        message.success('后台解析全部完成')
+      }
+    }
+    prevActiveRef.current = false
+  }, [hasActiveDocs, docs, selectedKb])
+
+  // 批量上传受理后：等所有被受理文档出现且进入终态，把受理结果刷新为最终解析结果
+  useEffect(() => {
+    if (!uploadResult || !uploadResult.pending) return
+    const accepted = (uploadResult.items || []).filter((it: any) => it.ok)
+    if (hasActiveDocs) return
+    const byId: Record<string, any> = {}
+    docs.forEach((d: any) => { byId[d.doc_id] = d })
+    if (accepted.length > 0 && accepted.some((it: any) => !byId[it.doc_id])) return
+    const items = (uploadResult.items || []).map((it: any) => {
+      if (!it.ok) return it
+      const finalDoc = byId[it.doc_id]
+      if (!finalDoc) return { ...it, status: 'failed', error: '文档记录已不存在' }
+      return { ...it, status: finalDoc.status, error: finalDoc.error_message || undefined }
+    })
+    const success = items.filter((it: any) => it.ok && it.status === 'embedded').length
+    setUploadResult({ total: items.length, succeeded: success, failed: items.length - success, pending: 0, items })
+  }, [uploadResult, hasActiveDocs, docs])
 
   const createKb = async () => {
     let values: any
@@ -127,7 +192,7 @@ export default function KnowledgePage() {
     setDocSubmitting(true)
     try {
       const r = await api(`/api/kb/docs/${editingDoc.doc_id}`, { method: 'PATCH', body: JSON.stringify(values) })
-      message.success(r.reembedded ? `已保存并重新嵌入：${r.chunk_count} 个分片` : '已保存')
+      message.success(r.reembedded ? '已保存，后台重新嵌入中…' : '已保存')
       setDocOpen(false)
       refresh()
     } catch (e: any) { message.error(e.message) } finally { setDocSubmitting(false) }
@@ -136,12 +201,11 @@ export default function KnowledgePage() {
   const reembed = async (doc: any) => {
     setBusy(doc.doc_id)
     try {
-      const r = await api(`/api/kb/docs/${doc.doc_id}/reembed`, { method: 'POST' })
-      message.success(`重新嵌入完成：${r.chunks} 个分片（${r.status === 'embedded' ? '已嵌入' : r.status}）`)
-      refresh()
+      await api(`/api/kb/docs/${doc.doc_id}/reembed`, { method: 'POST' })
+      message.success(`「${doc.title}」已提交后台重新嵌入`)
+      await refresh()
     } catch (e: any) {
       message.error(e.message)
-      refresh()
     } finally { setBusy(null) }
   }
 
@@ -168,7 +232,7 @@ export default function KnowledgePage() {
     accept: '.txt,.md,.pdf',
     fileList: pendingFiles,
     disabled: uploading,
-    beforeUpload: () => false, // 不自动上传：先汇总文件，再一次性调用批量导入接口
+    beforeUpload: () => false, // 不自动上传：先汇总文件，再并发逐个提交单文件接口
     onChange(info: any) {
       const list = info.fileList || []
       if (list.length > 20) message.warning('单次最多导入 20 个文件，仅保留前 20 个')
@@ -176,22 +240,17 @@ export default function KnowledgePage() {
     },
   }
 
-  const startBatchImport = async () => {
-    if (!pendingFiles.length) {
-      message.warning('请先选择要导入的文件')
-      return
-    }
+  const uploadOne = async (item: any): Promise<any> => {
+    const file = item.originFileObj as File | undefined
+    const name = file?.name || item.name || 'upload.txt'
+    if (!file) return { file_name: name, ok: false, error: '文件对象丢失，请重新选择' }
     const fd = new FormData()
+    fd.append('file', file, name)
     fd.append('kb_id', selectedKb || 'ops-sop')
     fd.append('dept', 'ALL')
     fd.append('security_level', 'L1')
-    pendingFiles.forEach((f: any) => {
-      if (f.originFileObj) fd.append('files', f.originFileObj as File)
-    })
-    setUploading(true)
-    setUploadResult(null)
     try {
-      const res = await fetch('/api/kb/upload/batch', {
+      const res = await fetch('/api/kb/upload', {
         method: 'POST',
         headers: { Authorization: `Bearer ${localStorage.getItem('agenthub_token') || ''}` },
         body: fd,
@@ -199,19 +258,56 @@ export default function KnowledgePage() {
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
         if (res.status === 413 && typeof body.detail !== 'string') {
-          throw new Error('请求体超过网关大小限制：单文件 ≤ 20MB、单次最多 20 个文件')
+          throw new Error('请求体超过网关大小限制（单文件 ≤ 20MB）')
         }
         throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`)
       }
-      setUploadResult(body)
-      if (body.failed === 0) message.success(`批量导入完成：${body.succeeded} 个文档全部成功`)
-      else message.warning(`批量导入完成：成功 ${body.succeeded} 个，失败 ${body.failed} 个`)
+      return { file_name: name, ok: true, doc_id: body.doc_id, status: body.status || 'pending' }
+    } catch (e: any) {
+      return { file_name: name, ok: false, error: e.message }
+    }
+  }
+
+  const startBatchImport = async () => {
+    if (!pendingFiles.length) {
+      message.warning('请先选择要导入的文件')
+      return
+    }
+    const snapshot = pendingFiles.slice(0, 20)
+    setUploading(true)
+    setUploadResult(null)
+    setUploadProgress({ done: 0, total: snapshot.length })
+    const results: any[] = new Array(snapshot.length)
+    let cursor = 0
+    const runner = async () => {
+      while (true) {
+        const idx = cursor++
+        if (idx >= snapshot.length) return
+        results[idx] = await uploadOne(snapshot[idx])
+        setUploadProgress((prev) => (prev ? { ...prev, done: prev.done + 1 } : prev))
+      }
+    }
+    try {
+      const concurrency = Math.min(3, snapshot.length)
+      await Promise.all(Array.from({ length: concurrency }, () => runner()))
+      const uploadFailed = results.filter((r: any) => !r.ok).length
+      const accepted = results.length - uploadFailed
+      setUploadResult({
+        total: results.length,
+        succeeded: accepted,
+        failed: uploadFailed,
+        pending: accepted,
+        items: results,
+      })
       setPendingFiles([])
-      refresh()
+      if (uploadFailed === 0) message.info(`已提交 ${accepted} 个文档，后台解析与嵌入中…`)
+      else message.warning(`已提交 ${accepted} 个，另有 ${uploadFailed} 个文件上传失败`)
+      await refresh()
     } catch (e: any) {
       message.error(`批量导入失败：${e.message}`)
     } finally {
       setUploading(false)
+      setUploadProgress(null)
     }
   }
 
@@ -223,7 +319,7 @@ export default function KnowledgePage() {
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <div>
         <h2 style={{ margin: 0 }}>知识库管理</h2>
-        <Text type="secondary">新建知识库 → 批量导入（单文件 ≤ 20MB，单次 ≤ 20 个）→ 父子语义分块 → 向量化 → 文档管理（查看分片 / 编辑重嵌 / 上下架 / 删除）</Text>
+        <Text type="secondary">新建知识库 → 并发上传（单文件 ≤ 20MB，单次 ≤ 20 个，后台异步解析）→ 状态自动轮询 → 父子语义分块 · 向量化 → 文档管理（查看分片 / 编辑重嵌 / 上下架 / 删除）</Text>
       </div>
       {error && <Alert type="error" message={error} showIcon closable onClose={() => setError('')} />}
 
@@ -270,14 +366,16 @@ export default function KnowledgePage() {
                 <Dragger {...uploadProps} style={{ background: COLORS.bg, borderColor: COLORS.border, marginBottom: 10 }}>
                   <p className="ant-upload-drag-icon"><InboxOutlined style={{ color: COLORS.primary }} /></p>
                   <p className="ant-upload-text">拖拽或点击选择文档到「{selectedKb || 'ops-sop'}」，可一次选多个（.txt / .md / .pdf，单文件 ≤ 20MB，Admin）</p>
-                  <p className="ant-upload-hint">批量导入单次最多 20 个：逐篇解析入库、失败不影响其余文件；入库后自动父子分块 + 向量化 + 重建索引，并触发语义缓存失效</p>
+                  <p className="ant-upload-hint">批量导入按单文件 3 路并发提交（单次 ≤ 20 个）；提交后后台异步解析与嵌入，文档状态自动轮询更新，失败原因悬停可见</p>
                 </Dragger>
                 <Space style={{ marginBottom: 10 }} wrap>
                   <Button
                     type="primary" icon={<UploadOutlined />} loading={uploading}
                     disabled={!pendingFiles.length} onClick={startBatchImport}
                   >
-                    开始导入{pendingFiles.length ? `（${pendingFiles.length} 个）` : ''}
+                    {uploading
+                      ? `上传中${uploadProgress ? `…${uploadProgress.done}/${uploadProgress.total}` : ''}`
+                      : `开始导入${pendingFiles.length ? `（${pendingFiles.length} 个）` : ''}`}
                   </Button>
                   <Button disabled={uploading || !pendingFiles.length} onClick={() => setPendingFiles([])}>清空选择</Button>
                 </Space>
@@ -285,11 +383,15 @@ export default function KnowledgePage() {
                   <Alert
                     type={uploadResult.failed ? 'warning' : 'success'} showIcon closable style={{ marginBottom: 10 }}
                     onClose={() => setUploadResult(null)}
-                    message={`最近一次批量导入：共 ${uploadResult.total} 个 · 成功 ${uploadResult.succeeded} · 失败 ${uploadResult.failed}`}
+                    message={uploadResult.pending > 0
+                      ? `批量导入已提交：共 ${uploadResult.total} 个 · 已受理 ${uploadResult.pending} · 上传失败 ${uploadResult.failed}（后台解析中，自动刷新状态）`
+                      : `最近一次批量导入：共 ${uploadResult.total} 个 · 成功 ${uploadResult.succeeded} · 失败 ${uploadResult.failed}`}
                     description={uploadResult.failed ? (
                       <ul style={{ margin: 0, paddingLeft: 18 }}>
-                        {(uploadResult.items || []).filter((it: any) => !it.ok).map((it: any, idx: number) => (
-                          <li key={`${it.file_name}-${idx}`}><Text>{it.file_name}</Text>：{it.error}</li>
+                        {(uploadResult.items || []).filter((it: any) => !it.ok || it.status === 'failed').map((it: any, idx: number) => (
+                          <li key={`${it.file_name}-${idx}`}>
+                            <Text>{it.file_name}</Text>：{it.ok ? (it.error || '解析失败') : it.error}
+                          </li>
                         ))}
                       </ul>
                     ) : undefined}
@@ -346,9 +448,16 @@ export default function KnowledgePage() {
                   render: (_, r) => (
                     <Space size={0} wrap>
                       <Button type="link" size="small" onClick={() => openChunks(r)}>查看分片</Button>
-                      {isAdmin && <Button type="link" size="small" onClick={() => openEdit(r)}>编辑</Button>}
                       {isAdmin && (
-                        <Button type="link" size="small" loading={busy === r.doc_id} onClick={() => reembed(r)}>
+                        <Button type="link" size="small" disabled={isActiveDoc(r) || busy === r.doc_id} onClick={() => openEdit(r)}>
+                          编辑
+                        </Button>
+                      )}
+                      {isAdmin && (
+                        <Button
+                          type="link" size="small" loading={busy === r.doc_id}
+                          disabled={isActiveDoc(r)} onClick={() => reembed(r)}
+                        >
                           重新嵌入
                         </Button>
                       )}
@@ -427,7 +536,7 @@ export default function KnowledgePage() {
               <Input placeholder="2099-12-31" style={{ width: 150 }} />
             </Form.Item>
           </Space>
-          <Form.Item name="content" label="正文（改动后保存将自动重新分块与嵌入）" rules={[{ required: true, message: '正文不能为空' }]}>
+          <Form.Item name="content" label="正文（改动后保存将进入后台重新分块与嵌入）" rules={[{ required: true, message: '正文不能为空' }]}>
             <Input.TextArea autoSize={{ minRows: 8, maxRows: 16 }} />
           </Form.Item>
         </Form>

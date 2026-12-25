@@ -53,6 +53,8 @@ def _ensure_legacy_columns(engine) -> None:
     with engine.begin() as conn:
         if "status" not in doc_cols:
             conn.execute(text("ALTER TABLE knowledge_doc ADD COLUMN status VARCHAR(16) DEFAULT 'embedded'"))
+        if "error_message" not in doc_cols:
+            conn.execute(text("ALTER TABLE knowledge_doc ADD COLUMN error_message VARCHAR(512) DEFAULT ''"))
         if "updated_at" not in doc_cols:
             conn.execute(text("ALTER TABLE knowledge_doc ADD COLUMN updated_at DATETIME"))
             conn.execute(text("UPDATE knowledge_doc SET updated_at = created_at WHERE updated_at IS NULL"))

@@ -34,6 +34,8 @@ from agenthub.rag.ingest import ingest_all
 async def lifespan(app: FastAPI):
     import asyncio
 
+    from agenthub.rag.ingest_jobs import recover_pending, start_workers, stop_workers
+
     def _bootstrap() -> None:
         from agenthub.db.session import get_session
         from agenthub.rag.providers import EmbeddingProfileRegistry
@@ -43,15 +45,21 @@ async def lifespan(app: FastAPI):
             EmbeddingProfileRegistry(db).ensure_from_settings()
             ingest_all(db)
             ensure_preset_cases(db)
+            # 可恢复异步入库：启动工作线程并恢复上次崩溃遗留的 pending/processing 文档
+            start_workers()
+            recover_pending(db)
 
     init_telemetry()
     await asyncio.to_thread(_bootstrap)
-    yield
+    try:
+        yield
+    finally:
+        stop_workers()
 
 
 app = FastAPI(
     title="AgentHub · 企业内部智能体平台",
-    version="1.1.2",
+    version="1.1.3",
     description="企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 运营哨兵 OpsSentry 业务闭环",
     lifespan=lifespan,
 )
@@ -84,7 +92,7 @@ for router in (
 
 @app.get("/health", tags=["system"])
 def health() -> dict:
-    return {"status": "ok", "service": "agenthub-api", "version": "1.1.2"}
+    return {"status": "ok", "service": "agenthub-api", "version": "1.1.3"}
 
 
 @app.get("/api/scenario", tags=["system"])

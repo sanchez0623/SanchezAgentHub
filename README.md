@@ -1,4 +1,4 @@
-# AgentHub · 企业内部智能体平台（v1.1.2）
+# AgentHub · 企业内部智能体平台（v1.1.3）
 
 > 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
 
@@ -116,7 +116,7 @@ python scripts/switch_embedding.py rollback   # 观察期内一键回滚
 | 人审 | `GET /api/approvals`、`POST /api/approvals/decide`（Admin） |
 | 工单 | `GET/POST /api/tickets`、`PUT /api/tickets/{id}/status` |
 | 审计 | `GET /api/audit`、`GET /api/audit/tool-calls`（Admin） |
-| 知识库 | `/api/kb/databases`（GET 列表 / POST 新建库）、`/docs`（列表 / 详情 / `/chunks` 分片）、`/docs/{id}`（PATCH 编辑·上下架 / DELETE 删除）、`/docs/{id}/reembed`（重新嵌入）、`/upload`（单文件 ≤ 20MB）、`/upload/batch`（批量导入 ≤ 20 个/次）、`/search`、`/eval`、`/stats` |
+| 知识库 | `/api/kb/databases`（GET 列表 / POST 新建库）、`/docs`（列表 / 详情 / `/chunks` 分片）、`/docs/{id}`（PATCH 编辑·上下架 / DELETE 删除）、`/docs/{id}/reembed`（重新嵌入 202）、`/upload`（单文件 ≤ 20MB，202 异步）、`/upload/batch`（批量受理 ≤ 20 个/次，202 异步）、`/search`、`/eval`、`/stats` |
 | 评测 | `/api/eval/cases`、`/run`、`/progress/{taskId}`、`/reports`、`/export`、`/ab` |
 | 指标 | `GET /api/metrics/overview`、`GET /api/metrics/model-matrix` |
 | 客户 / MCP | `GET /api/customers`、`POST /mcp`（JSON-RPC 2.0：`initialize / tools/list / tools/call / ping`） |
@@ -130,7 +130,7 @@ OpenAPI 文档：启动后访问 `http://127.0.0.1:8003/docs`。
 ```bash
 python -m ruff check .                 # 代码规范
 python -m mypy agenthub apps scripts   # 类型检查
-python -m pytest -q                    # 单元 + 集成 + 冒烟（40 passed）
+python -m pytest -q                    # 单元 + 集成 + 冒烟（41 passed）
 python scripts/smoke_eval.py           # 8 条冒烟集，综合分 ≥ 0.85，G3 越权零容忍
 python scripts/smoke_eval.py --full    # 发版前 29 条 × 4 模式 A/B
 python scripts/smoke_eval.py --rag-ab  # 换嵌入/检索供应商时的 G4 组专项
@@ -171,6 +171,8 @@ DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点�
 ---
 
 ## 8. 版本
+
+**v1.1.3** — 知识库入库改为可恢复异步任务 + 前端并发上传：新增 `agenthub/rag/ingest_jobs.py` 入库队列（2 个工作线程，DB 状态为源：`pending → processing → embedded / failed` + `error_message`，原子领取防重复，失败可重新嵌入重试；启动时把崩溃遗留的 `processing` 重置 `pending` 并重新入队恢复；完成后触发语义缓存 `kb` 失效）；`/upload`、`/upload/batch`、`/docs/{id}/reembed` 改为 202 受理入队，`PATCH` 标题/正文改动也入队重嵌（进行中文档返回 409）；Console 批量导入改为逐文件 3 路并发调单文件接口并显示上传进度，文档状态每 2 秒自动轮询、终态汇总提示、失败原因悬停可见，进行中文档禁用编辑/重嵌。新增 IT-16 覆盖异步入库、失败落库与重试恢复、崩溃恢复与 409 保护。
 
 **v1.1.2** — 修复经 8080 网关上传/批量导入 >1MB 即返回 413 的问题：`deploy/nginx.conf` 的 `/api/` location 补充 `client_max_body_size 420m`（覆盖 20 文件 × 20MB + multipart 余量，原 nginx 默认 1m 导致 20MB 放宽形同虚设）与 `client_body_timeout 300s`；前端批量导入对无 JSON 体的 413 给出可读提示；新增网关配置回归测试 IT-15。
 

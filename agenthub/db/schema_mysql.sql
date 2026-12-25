@@ -119,6 +119,7 @@ CREATE TABLE IF NOT EXISTS knowledge_doc (
   source_uri      VARCHAR(512) DEFAULT '',
   enabled         TINYINT(1) DEFAULT 1,
   status          VARCHAR(16) DEFAULT 'embedded',
+  error_message   VARCHAR(512) DEFAULT '',
   created_at      DATETIME(3) NOT NULL,
   updated_at      DATETIME(3) DEFAULT NULL,
   KEY idx_kb_dept_level (kb_id, dept, security_level)
