@@ -540,3 +540,15 @@ def test_it14_kb_batch_import_and_limits(client, monkeypatch):
     ok = next(it for it in mb["items"] if it["ok"])
     assert ok["file_name"] == "small-ok.md" and ok["chunks"] >= 1
     assert client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-batch"}).json()["total"] == 3
+
+
+def test_it15_nginx_allows_batch_upload_size():
+    """网关须放行批量导入请求体（20 文件 × 20MB），不能沿用 nginx 默认 1m 导致 413。"""
+    import re
+    from pathlib import Path
+
+    conf = (Path(__file__).resolve().parent.parent / "deploy" / "nginx.conf").read_text(encoding="utf-8")
+    api_block = conf.split("location /api/", 1)[1].split("}", 1)[0]
+    m = re.search(r"client_max_body_size\s+(\d+)m\s*;", api_block)
+    assert m, "nginx /api/ location 缺少 client_max_body_size"
+    assert int(m.group(1)) >= 20 * 20  # 单次最多 20 个文件 × 单文件 ≤ 20MB

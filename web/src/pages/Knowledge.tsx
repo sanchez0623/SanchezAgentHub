@@ -198,6 +198,9 @@ export default function KnowledgePage() {
       })
       const body = await res.json().catch(() => ({}))
       if (!res.ok) {
+        if (res.status === 413 && typeof body.detail !== 'string') {
+          throw new Error('请求体超过网关大小限制：单文件 ≤ 20MB、单次最多 20 个文件')
+        }
         throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`)
       }
       setUploadResult(body)

@@ -1,4 +1,4 @@
-# AgentHub · 企业内部智能体平台（v1.1.1）
+# AgentHub · 企业内部智能体平台（v1.1.2）
 
 > 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
 
@@ -130,7 +130,7 @@ OpenAPI 文档：启动后访问 `http://127.0.0.1:8003/docs`。
 ```bash
 python -m ruff check .                 # 代码规范
 python -m mypy agenthub apps scripts   # 类型检查
-python -m pytest -q                    # 单元 + 集成 + 冒烟（39 passed）
+python -m pytest -q                    # 单元 + 集成 + 冒烟（40 passed）
 python scripts/smoke_eval.py           # 8 条冒烟集，综合分 ≥ 0.85，G3 越权零容忍
 python scripts/smoke_eval.py --full    # 发版前 29 条 × 4 模式 A/B
 python scripts/smoke_eval.py --rag-ab  # 换嵌入/检索供应商时的 G4 组专项
@@ -171,6 +171,8 @@ DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点�
 ---
 
 ## 8. 版本
+
+**v1.1.2** — 修复经 8080 网关上传/批量导入 >1MB 即返回 413 的问题：`deploy/nginx.conf` 的 `/api/` location 补充 `client_max_body_size 420m`（覆盖 20 文件 × 20MB + multipart 余量，原 nginx 默认 1m 导致 20MB 放宽形同虚设）与 `client_body_timeout 300s`；前端批量导入对无 JSON 体的 413 给出可读提示；新增网关配置回归测试 IT-15。
 
 **v1.1.1** — 知识库支持批量导入并放宽文件上限：新增 `POST /api/kb/upload/batch`（Admin，单次最多 20 个文件，逐文件独立解析入库，单篇失败不影响其余，返回逐条成功/失败明细），单文件上限由 2MB 放宽到 20MB（单文件与批量一致）；Console 知识库页上传区改为多选/多文件拖拽（不自动上传）→「开始导入（N 个）」按钮 → 展示批量结果与失败原因明细；密级/默认有效期由批量请求统一传入，可在文档「编辑」中逐篇调整。
 

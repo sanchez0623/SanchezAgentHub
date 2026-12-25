@@ -20,7 +20,7 @@ class MCPServer:
                 result = {
                     "protocolVersion": "2024-11-05",
                     "capabilities": {"tools": {"listChanged": False}},
-                    "serverInfo": {"name": "AgentHub MCP", "version": "1.1.1"},
+                    "serverInfo": {"name": "AgentHub MCP", "version": "1.1.2"},
                 }
             elif method == "tools/list":
                 result = {"tools": self.registry.openai_specs(ctx.principal)}
