@@ -8,7 +8,8 @@ services:
       MYSQL_PASSWORD: ${MYSQL_PASSWORD:-agenthub-dev}
     volumes:
       - agenthub_mysql:/var/lib/mysql
-      - ./agenthub/db/schema_mysql.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      # 表结构由应用启动时 init_db()（Base.metadata.create_all + seed_all）统一创建，与 SQLite 路径一致；
+      # 不挂载 schema_mysql.sql，避免 initdb 视图/分区定义与 ORM 模型冲突。
     healthcheck:
       test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
       interval: 10s

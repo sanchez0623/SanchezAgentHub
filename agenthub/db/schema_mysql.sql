@@ -29,7 +29,8 @@ CREATE TABLE IF NOT EXISTS message (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS tool_call_log (
-  id           BIGINT PRIMARY KEY AUTO_INCREMENT,
+  -- 分区表的主键/唯一键必须包含分区表达式列，故采用 (id, created_at) 联合主键
+  id           BIGINT AUTO_INCREMENT,
   trace_id     CHAR(36) NOT NULL,
   session_id   CHAR(36) DEFAULT '',
   tool_name    VARCHAR(64) NOT NULL,
@@ -46,7 +47,8 @@ CREATE TABLE IF NOT EXISTS tool_call_log (
   KEY idx_tool_status_time (tool_name, status, created_at),
   KEY idx_trace (trace_id),
   KEY idx_session_time (session_id, created_at),
-  KEY idx_args_region (args_region)
+  KEY idx_args_region (args_region),
+  PRIMARY KEY (id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
 PARTITION BY RANGE (YEAR(created_at)*100 + MONTH(created_at)) (
   PARTITION p202601 VALUES LESS THAN (202602),
@@ -184,12 +186,13 @@ CREATE TABLE IF NOT EXISTS audit_log (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS idempotency_key (
-  key           VARCHAR(128) PRIMARY KEY,
+  `key`         VARCHAR(128) PRIMARY KEY,
   scope         VARCHAR(64) DEFAULT '',
   response_json JSON,
   created_at    DATETIME(3) NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
--- 数据平台只读视图（生产由公司数据平台提供，AgentHub 仅有 SELECT 权限）
-CREATE OR REPLACE VIEW v_ops_metrics AS
-SELECT metric, region, period, metric_value, unit FROM ops_metrics_readonly;
+-- 数据平台只读视图（仅当外部公司数据平台已提供 ops_metrics_readonly 底表时再手工执行；
+-- 自包含部署由应用 init_db() 将 v_ops_metrics 建为普通表并写入演示种子数据，不可重复建同名视图）
+-- CREATE OR REPLACE VIEW v_ops_metrics AS
+-- SELECT metric, region, period, metric_value, unit FROM ops_metrics_readonly;

@@ -345,7 +345,17 @@ class QueryEmbedder:
             profile = local
         self.assert_runtime_match(profile)
         provider = build_provider(profile)
-        vecs = asyncio.run(provider.embed_texts(texts, trace_id=self.trace_id))
+        coro_factory = lambda: provider.embed_texts(texts, trace_id=self.trace_id)  # noqa: E731
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            vecs = asyncio.run(coro_factory())
+        else:
+            # 在 async 路由 / lifespan 中同步调用时，放到无事件循环的工作线程内执行 asyncio.run
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                vecs = pool.submit(lambda: asyncio.run(coro_factory())).result()
         self._last_usage = provider.last_usage
         return vecs
 

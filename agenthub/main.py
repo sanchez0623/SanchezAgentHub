@@ -32,15 +32,20 @@ from agenthub.rag.ingest import ingest_all
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    init_telemetry()
-    init_db()
-    from agenthub.db.session import get_session
-    from agenthub.rag.providers import EmbeddingProfileRegistry
+    import asyncio
 
-    with get_session() as db:
-        EmbeddingProfileRegistry(db).ensure_from_settings()
-        ingest_all(db)
-        ensure_preset_cases(db)
+    def _bootstrap() -> None:
+        from agenthub.db.session import get_session
+        from agenthub.rag.providers import EmbeddingProfileRegistry
+
+        init_db()
+        with get_session() as db:
+            EmbeddingProfileRegistry(db).ensure_from_settings()
+            ingest_all(db)
+            ensure_preset_cases(db)
+
+    init_telemetry()
+    await asyncio.to_thread(_bootstrap)
     yield
 
 
