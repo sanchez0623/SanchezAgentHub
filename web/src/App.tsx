@@ -255,10 +255,16 @@ function Shell() {
   }
 
   return (
-    <Layout style={{ minHeight: '100vh', background: COLORS.bg }}>
-      <Sider width={220} style={{ borderRight: `1px solid ${COLORS.border}` }}>
+    <Layout style={{ height: '100vh', overflow: 'hidden', background: COLORS.bg }}>
+      <Sider
+        width={220}
+        style={{
+          borderRight: `1px solid ${COLORS.border}`, height: '100vh', overflow: 'hidden',
+          display: 'flex', flexDirection: 'column',
+        }}
+      >
         <div style={{
-          height: 56, display: 'flex', alignItems: 'center', gap: 10, padding: '0 18px',
+          height: 56, flex: 'none', display: 'flex', alignItems: 'center', gap: 10, padding: '0 18px',
           borderBottom: `1px solid ${COLORS.border}`,
         }}>
           <div style={{
@@ -270,29 +276,31 @@ function Shell() {
             <div style={{ fontSize: 10, color: COLORS.muted }}>企业内部智能体平台</div>
           </div>
         </div>
-        <Menu
-          theme="dark"
-          mode="inline"
-          selectedKeys={[location.pathname]}
-          items={menuItems}
-          onClick={({ key }) => navigate(key)}
-          style={{ borderInlineEnd: 'none', marginTop: 8 }}
-        />
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', paddingTop: 8 }}>
+          <Menu
+            theme="dark"
+            mode="inline"
+            selectedKeys={[location.pathname]}
+            items={menuItems}
+            onClick={({ key }) => navigate(key)}
+            style={{ borderInlineEnd: 'none' }}
+          />
+        </div>
         <div style={{
-          position: 'absolute', bottom: 0, width: 220, padding: '14px 18px',
+          flex: 'none', padding: '12px 16px',
           borderTop: `1px solid ${COLORS.border}`, display: 'flex', alignItems: 'center', gap: 10,
         }}>
           <UserOutlined style={{ color: COLORS.primary }} />
           <div style={{ flex: 1, overflow: 'hidden' }}>
-            <div style={{ fontSize: 12 }}>{user?.display_name}</div>
-            <div style={{ fontSize: 11, color: COLORS.muted }}>{user?.role === 'admin' ? 'Admin · 全区域' : `User · ${user?.dept}`}</div>
+            <div style={{ fontSize: 12, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user?.display_name}</div>
+            <div style={{ fontSize: 11, color: COLORS.muted, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{user?.role === 'admin' ? 'Admin · 全区域' : `User · ${user?.dept}`}</div>
           </div>
           <Button type="text" size="small" icon={<LogoutOutlined />} onClick={logout} />
         </div>
       </Sider>
-      <Layout>
+      <Layout style={{ height: '100vh', overflow: 'hidden' }}>
         <Header style={{
-          borderBottom: `1px solid ${COLORS.border}`, display: 'flex', alignItems: 'center',
+          flex: 'none', borderBottom: `1px solid ${COLORS.border}`, display: 'flex', alignItems: 'center',
           justifyContent: 'space-between', padding: '0 24px',
         }}>
           <Space>
@@ -312,20 +320,24 @@ function Shell() {
             <Tag icon={<ApiOutlined />} color="cyan">OpsSentry</Tag>
           </Space>
         </Header>
-        <Content style={{ padding: 24, maxWidth: 1600, width: '100%', margin: '0 auto' }}>
-          <Routes>
-            <Route path="/chat" element={<ChatPage defaultMode={mode} />} />
-            <Route path="/approvals" element={<RequireAuth adminOnly><ApprovalsPage /></RequireAuth>} />
-            <Route path="/eval" element={<EvalDashboard />} />
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/knowledge" element={<KnowledgePage />} />
-            <Route path="/retrieval" element={<RetrievalTestPage />} />
-            <Route path="/rag-eval" element={<RagEvalPage />} />
-            <Route path="/customers" element={<CustomersPage />} />
-            <Route path="/tickets" element={<TicketsPage />} />
-            <Route path="/audit" element={<RequireAuth adminOnly><AuditPage /></RequireAuth>} />
-            <Route path="*" element={<Navigate to="/chat" replace />} />
-          </Routes>
+        <Content style={{
+          flex: 1, minHeight: 0, overflow: 'hidden', padding: '16px 20px',
+        }}>
+          <div style={{ height: '100%', maxWidth: 1600, margin: '0 auto', overflow: 'auto' }}>
+            <Routes>
+              <Route path="/chat" element={<ChatPage defaultMode={mode} />} />
+              <Route path="/approvals" element={<RequireAuth adminOnly><ApprovalsPage /></RequireAuth>} />
+              <Route path="/eval" element={<EvalDashboard />} />
+              <Route path="/dashboard" element={<DashboardPage />} />
+              <Route path="/knowledge" element={<KnowledgePage />} />
+              <Route path="/retrieval" element={<RetrievalTestPage />} />
+              <Route path="/rag-eval" element={<RagEvalPage />} />
+              <Route path="/customers" element={<CustomersPage />} />
+              <Route path="/tickets" element={<TicketsPage />} />
+              <Route path="/audit" element={<RequireAuth adminOnly><AuditPage /></RequireAuth>} />
+              <Route path="*" element={<Navigate to="/chat" replace />} />
+            </Routes>
+          </div>
         </Content>
       </Layout>
       <GlobalApprovalDrawer />
