@@ -19,7 +19,11 @@ export default function LoginPage() {
     setError('')
     try {
       const res = await api<{ access_token: string; user: any }>('/api/auth/login', {
-        method: 'POST', body: JSON.stringify(values),
+        method: 'POST',
+        body: JSON.stringify({
+          username: values.username.trim(),
+          password: values.password.trim(),
+        }),
       })
       login(res.access_token, res.user)
       navigate('/chat')
@@ -70,10 +74,10 @@ export default function LoginPage() {
           {error && <Alert type="error" message={error} showIcon style={{ marginBottom: 16 }} />}
           <Form layout="vertical" onFinish={submit} initialValues={{ username: 'zhangwei', password: 'agenthub123' }}>
             <Form.Item name="username" label="账号" rules={[{ required: true }]}>
-              <Input prefix={<UserOutlined />} size="large" placeholder="用户名" />
+              <Input prefix={<UserOutlined />} size="large" placeholder="用户名" autoComplete="username" />
             </Form.Item>
             <Form.Item name="password" label="密码" rules={[{ required: true }]}>
-              <Input.Password prefix={<LockOutlined />} size="large" placeholder="密码" />
+              <Input.Password prefix={<LockOutlined />} size="large" placeholder="密码" autoComplete="current-password" />
             </Form.Item>
             <Button type="primary" htmlType="submit" size="large" block loading={loading}>
               登录

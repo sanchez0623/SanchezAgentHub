@@ -1,11 +1,14 @@
 """认证接口：JWT 签发与当前用户。"""
 from __future__ import annotations
 
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from agenthub.gateway.auth import DEMO_USERS, Principal, create_token, get_current_principal, verify_password
 
+logger = logging.getLogger("agenthub.auth")
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
@@ -22,11 +25,18 @@ class LoginResponse(BaseModel):
 
 @router.post("/login", response_model=LoginResponse)
 def login(body: LoginRequest, request: Request) -> LoginResponse:
-    user = DEMO_USERS.get(body.username)
-    if not user or not verify_password(body.password, user["password"]):
+    # 去掉粘贴/输入法带来的首尾空白；失败时只记录用户名与长度，不落密码
+    username = body.username.strip()
+    password = body.password.strip()
+    user = DEMO_USERS.get(username)
+    if not user or not verify_password(password, user["password"]):
+        logger.warning(
+            "login failed username=%r pwd_len=%d trimmed=%s",
+            username, len(password), len(body.password) != len(password),
+        )
         raise HTTPException(status_code=401, detail="用户名或密码错误")
     principal = Principal(
-        user_id=body.username,
+        user_id=username,
         role=user["role"],
         dept=user["dept"],
         display_name=user["display_name"],
