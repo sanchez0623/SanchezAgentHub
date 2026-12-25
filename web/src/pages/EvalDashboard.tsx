@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Alert, Button, Card, Col, Empty, Progress, Row, Select, Space, Table, Tabs, Tag, Typography, message,
 } from 'antd'
@@ -22,6 +22,10 @@ export default function EvalDashboard() {
   const [current, setCurrent] = useState<any>(null)
   const [progress, setProgress] = useState<any>(null)
   const [ab, setAb] = useState<any[]>([])
+  const [abStatus, setAbStatus] = useState<any>(null)
+  const [abRunning, setAbRunning] = useState(false)
+  const [tabKey, setTabKey] = useState('reports')
+  const notifiedTaskRef = useRef<string | null>(null)
   const [mode, setMode] = useState<string | undefined>(undefined)
   const [rag, setRag] = useState(true)
   const [running, setRunning] = useState(false)
@@ -37,29 +41,80 @@ export default function EvalDashboard() {
     } catch (e: any) { setError(e.message) }
   }, [isAdmin])
 
-  useEffect(() => { load() }, [load])
+  useEffect(() => {
+    load()
+    if (!isAdmin) return
+    // 进入页面时恢复正在运行的 A/B 进度，或回显最近一次已持久化的 A/B 结果
+    api('/api/eval/ab/status').then((s) => {
+      setAbStatus(s)
+      if (Array.isArray(s.combinations) && s.combinations.length) setAb(s.combinations)
+      setAbRunning(s.status === 'running')
+    }).catch(() => { /* ignore */ })
+  }, [load, isAdmin])
+
+  useEffect(() => {
+    if (!abRunning) return
+    let cancelled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const tick = async () => {
+      try {
+        const s = await api('/api/eval/ab/status')
+        if (cancelled) return
+        setAbStatus(s)
+        if (Array.isArray(s.combinations)) setAb(s.combinations)
+        if (s.status === 'running') {
+          timer = setTimeout(tick, 2000)
+          return
+        }
+        setAbRunning(false)
+        if (s.status === 'done' && notifiedTaskRef.current !== s.taskId) {
+          notifiedTaskRef.current = s.taskId
+          message.success(`四模式 A/B + RAG 开关对比完成（${s.combinations?.length || 0} 组）`)
+          load()
+        } else if (s.status === 'error') {
+          setError(`A/B 对比任务中断：${s.error || '未知错误'}（已完成的组合结果已保留）`)
+          load()
+        }
+      } catch {
+        if (!cancelled) timer = setTimeout(tick, 5000)
+      }
+    }
+    tick()
+    return () => { cancelled = true; if (timer) clearTimeout(timer) }
+  }, [abRunning, load])
 
   const run = async (abMode = false) => {
     if (!isAdmin) return
-    setRunning(true)
     setError('')
-    try {
-      if (abMode) {
-        const r = await api('/api/eval/ab', {
+    if (abMode) {
+      setAbRunning(true)
+      setAbStatus(null)
+      setAb([])
+      setTabKey('ab')
+      try {
+        await api('/api/eval/ab', {
           method: 'POST', body: JSON.stringify({ modes: ['workflow', 'plan_execute', 'react', 'supervisor'], enable_rag_options: [true, false] }),
         })
-        setAb(r.combinations || [])
-        message.success('四模式 A/B + RAG 开关对比完成')
-        load()
-      } else {
-        const r = await api('/api/eval/run', {
-          method: 'POST', body: JSON.stringify({ run_name: `console-${new Date().toISOString().slice(11, 19)}`, mode, enable_rag: rag }),
-        })
-        setProgress(r.summary)
-        setCurrent({ report_id: r.reportId, summary: r.summary, created_at: new Date().toISOString() })
-        message.success(`评测完成：综合分 ${r.summary.overall_score} · 门禁${r.summary.gate_passed ? '通过' : '未通过'}`)
-        load()
+      } catch (e: any) {
+        // 若后端已有任务在跑（409），直接接入现有任务的轮询
+        if (String(e.message).includes('正在运行')) {
+          message.info(e.message)
+        } else {
+          setAbRunning(false)
+          setError(e.message)
+        }
       }
+      return
+    }
+    setRunning(true)
+    try {
+      const r = await api('/api/eval/run', {
+        method: 'POST', body: JSON.stringify({ run_name: `console-${new Date().toISOString().slice(11, 19)}`, mode, enable_rag: rag }),
+      })
+      setProgress(r.summary)
+      setCurrent({ report_id: r.reportId, summary: r.summary, created_at: new Date().toISOString() })
+      message.success(`评测完成：综合分 ${r.summary.overall_score} · 门禁${r.summary.gate_passed ? '通过' : '未通过'}`)
+      load()
     } catch (e: any) { setError(e.message) } finally { setRunning(false) }
   }
 
@@ -106,7 +161,7 @@ export default function EvalDashboard() {
           <Select value={rag} onChange={setRag} style={{ width: 100 }}
             options={[{ value: true, label: '开启' }, { value: false, label: '关闭' }]} />
           <Button type="primary" icon={<PlayCircleOutlined />} loading={running} onClick={() => run(false)}>运行 29 条评测</Button>
-          <Button icon={<PlayCircleOutlined />} loading={running} onClick={() => run(true)}>四模式 A/B 对比</Button>
+          <Button icon={<PlayCircleOutlined />} loading={abRunning} onClick={() => run(true)}>四模式 A/B 对比</Button>
           <Button icon={<ReloadOutlined />} onClick={load}>刷新</Button>
         </Space>
       </Card>
@@ -144,8 +199,30 @@ export default function EvalDashboard() {
         </Row>
       )}
 
+      {abRunning && (
+        <Alert
+          type="info"
+          showIcon
+          message={
+            `四模式 A/B 对比后台运行中（组合 ${abStatus?.done ?? 0}/${abStatus?.total || 8}）`
+            + (abStatus?.progress?.current_mode
+              ? ` · 当前 ${abStatus.progress.current_mode} / RAG ${abStatus.progress.current_rag ? '开' : '关'} · 用例 ${abStatus.progress.case_done ?? 0}/${abStatus.progress.case_total || '-'}`
+              : '')
+          }
+          description={
+            <Progress
+              percent={abStatus?.total ? Math.round((Number(abStatus?.done || 0) / Number(abStatus.total)) * 100) : 0}
+              size="small"
+              strokeColor={COLORS.primary}
+            />
+          }
+        />
+      )}
+
       <Card size="small" title="评测报告历史与导出">
         <Tabs
+          activeKey={tabKey}
+          onChange={setTabKey}
           items={[
             {
               key: 'reports', label: `历史报告 (${reports.length})`,
@@ -193,7 +270,7 @@ export default function EvalDashboard() {
                     { title: '工具参数准确率', dataIndex: 'tool_arg_accuracy', align: 'right' },
                   ]}
                 />
-              ) : <Empty description="点击上方「四模式 A/B 对比」生成数据" />,
+              ) : <Empty description={abRunning ? '后台任务运行中，每组完成后将实时展示' : '点击上方「四模式 A/B 对比」生成数据'} />,
             },
           ]}
         />

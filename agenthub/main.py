@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="AgentHub · 企业内部智能体平台",
-    version="1.0.2",
+    version="1.0.3",
     description="企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 运营哨兵 OpsSentry 业务闭环",
     lifespan=lifespan,
 )
@@ -84,7 +84,7 @@ for router in (
 
 @app.get("/health", tags=["system"])
 def health() -> dict:
-    return {"status": "ok", "service": "agenthub-api", "version": "1.0.2"}
+    return {"status": "ok", "service": "agenthub-api", "version": "1.0.3"}
 
 
 @app.get("/api/scenario", tags=["system"])

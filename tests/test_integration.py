@@ -229,3 +229,132 @@ def test_it10_eval_group_prefix_and_empty_filter(db):
     assert empty["summary"]["case_count"] == 0
     assert not empty["summary"]["gate_passed"]
     assert empty["summary"]["overall_score"] == 0.0
+
+
+def _reset_ab_state(monkeypatch):
+    import agenthub.api.routes.eval as eval_route
+
+    monkeypatch.setattr(eval_route, "_AB_STATE", {"task_id": None, "status": "idle", "error": None})
+    from agenthub.eval.runner import PROGRESS
+
+    for k in list(PROGRESS):
+        if isinstance(PROGRESS.get(k), dict) and PROGRESS[k].get("kind") == "ab":
+            PROGRESS.pop(k, None)
+
+
+def test_it11_eval_ab_async_background_reentrant_and_restore(client, monkeypatch):
+    """A/B 接口后台异步执行：立即返回 taskId、运行中防重入 409、完成后/重启后均可恢复结果。"""
+    import time
+
+    import agenthub.api.routes.eval as eval_route
+    from agenthub.db.models import EvalReport
+
+    _reset_ab_state(monkeypatch)
+    admin_h = _headers(client, "admin", "admin123")
+    gate = __import__("threading").Event()
+    calls: list[tuple[str, bool]] = []
+
+    def fake_run_eval(db, *, run_name, mode, enable_rag, group_name=None, extra_config=None, on_progress=None, **_kw):
+        calls.append((mode, enable_rag))
+        if len(calls) == 1:
+            assert gate.wait(timeout=5)
+        if on_progress:
+            on_progress(1, 2, "case-1")
+            on_progress(2, 2, "case-2")
+        score = 0.80 + len(calls) * 0.01
+        summary = {
+            "case_count": 2,
+            "overall_score": round(score, 3),
+            "p95_latency_ms": 120,
+            "tool_arg_accuracy": 1.0,
+            "config": {"mode": mode, "enable_rag": enable_rag, **(extra_config or {})},
+        }
+        row = EvalReport(run_name=run_name, config_json=summary["config"], summary_json=summary, details_json=[])
+        db.add(row)
+        db.commit()
+        return {"reportId": row.report_id, "summary": summary}
+
+    monkeypatch.setattr(eval_route, "run_eval", fake_run_eval)
+    payload = {"modes": ["workflow", "react"], "enable_rag_options": [True, False]}
+    started = time.monotonic()
+    r = client.post("/api/eval/ab", headers=admin_h, json=payload)
+    assert r.status_code == 202, r.text
+    assert time.monotonic() - started < 1.5  # 不应同步阻塞整批评测
+    task_id = r.json()["taskId"]
+    assert r.json()["status"] == "running"
+
+    dup = client.post("/api/eval/ab", headers=admin_h, json=payload)
+    assert dup.status_code == 409
+    assert "正在运行" in dup.json()["detail"]
+
+    gate.set()
+    deadline = time.monotonic() + 8
+    status_body = None
+    while time.monotonic() < deadline:
+        status_body = client.get("/api/eval/ab/status", headers=admin_h).json()
+        if status_body["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert status_body and status_body["status"] == "done", status_body
+    assert status_body["done"] == 4 and status_body["total"] == 4
+    assert len(status_body["combinations"]) == 4
+    scores = [c["overall_score"] for c in status_body["combinations"]]
+    assert scores == sorted(scores, reverse=True)
+    assert status_body["best"]["overall_score"] == max(scores)
+
+    # 通用进度接口同样可查 A/B taskId
+    prog = client.get(f"/api/eval/progress/{task_id}", headers=admin_h).json()
+    assert prog["status"] == "done"
+
+    # 模拟进程重启（清空内存态），从 DB 的 ab_batch_id 恢复最近一次完整批次
+    from agenthub.eval.runner import PROGRESS
+
+    PROGRESS.clear()
+    eval_route._AB_STATE.update({"task_id": None, "status": "idle", "error": None})
+    restored = client.get("/api/eval/ab/status", headers=admin_h).json()
+    assert restored["status"] == "done"
+    assert restored["taskId"] == task_id
+    assert len(restored["combinations"]) == 4
+
+
+def test_it12_eval_ab_error_keeps_partial_and_releases_lock(client, monkeypatch):
+    """单组异常不会卡死互斥锁：保留已完成组合结果，状态置 error 且允许再次发起。"""
+    import time
+
+    import agenthub.api.routes.eval as eval_route
+
+    _reset_ab_state(monkeypatch)
+    admin_h = _headers(client, "admin", "admin123")
+    state = {"fail": True}
+
+    def flaky_run_eval(db, *, run_name, mode, enable_rag, **_kw):
+        if state["fail"] and mode != "workflow":
+            raise RuntimeError("mock model outage")
+        summary = {"case_count": 1, "overall_score": 0.9, "p95_latency_ms": 50, "tool_arg_accuracy": 1.0}
+        return {"reportId": f"mock-{mode}-{enable_rag}", "summary": summary}
+
+    monkeypatch.setattr(eval_route, "run_eval", flaky_run_eval)
+    r = client.post("/api/eval/ab", headers=admin_h, json={"modes": ["workflow", "react"], "enable_rag_options": [True]})
+    assert r.status_code == 202
+
+    deadline = time.monotonic() + 5
+    body = None
+    while time.monotonic() < deadline:
+        body = client.get("/api/eval/ab/status", headers=admin_h).json()
+        if body["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert body and body["status"] == "error"
+    assert "mock model outage" in body["error"]
+    assert len(body["combinations"]) == 1  # workflow 组已完成并被保留
+
+    state["fail"] = False
+    retry = client.post("/api/eval/ab", headers=admin_h, json={"modes": ["workflow"], "enable_rag_options": [True]})
+    assert retry.status_code == 202
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        body = client.get("/api/eval/ab/status", headers=admin_h).json()
+        if body["status"] != "running":
+            break
+        time.sleep(0.05)
+    assert body and body["status"] == "done"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import time
 import uuid
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -108,6 +109,8 @@ def run_eval(
     auto_approve: bool = True,
     smoke_only: bool = False,
     task_id: str | None = None,
+    extra_config: dict | None = None,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> dict:
     task_id = task_id or str(uuid.uuid4())
     q = db.query(EvalCase).filter_by(enabled=True)
@@ -155,10 +158,15 @@ def run_eval(
             }
         )
         PROGRESS[task_id].update({"done": i, "current_case": case.name})
+        if on_progress is not None:
+            on_progress(i, len(cases), case.name)
 
     scores = [d["overall_score"] for d in details] or [0.0]
     latencies = [d["latency_ms"] for d in details] or [0]
     n = len(details) or 1
+    config = {"mode": mode, "enable_rag": enable_rag, "votes": votes, "group_name": group_name, "smoke_only": smoke_only}
+    if extra_config:
+        config.update(extra_config)
     summary = {
         "case_count": len(details),
         "overall_score": round(sum(scores) / n, 3),
@@ -181,7 +189,7 @@ def run_eval(
         "tool_arg_accuracy": round(
             sum(1 for x in details if set(x["expected_tools"]).issubset(set(x["actual_tools"]))) / n, 3
         ),
-        "config": {"mode": mode, "enable_rag": enable_rag, "votes": votes, "group_name": group_name, "smoke_only": smoke_only},
+        "config": config,
     }
     report = EvalReport(
         run_name=run_name,
