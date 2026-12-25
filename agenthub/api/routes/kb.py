@@ -88,9 +88,14 @@ def _extract_upload_text(raw: bytes, name: str) -> str:
         raise ValueError(f"文档超过 {_max_upload_label()} 限制")
     if name.lower().endswith(".pdf"):
         try:
-            import fitz
+            try:
+                import pymupdf as pdf_module
+            except ImportError:  # 旧版 PyMuPDF 仅暴露 fitz 模块名
+                import fitz as pdf_module  # type: ignore[no-redef]
 
-            text = "\n".join(page.get_text() for page in fitz.open(stream=raw, filetype="pdf"))
+            pdf = pdf_module.open(stream=raw, filetype="pdf")
+            text = "\n".join(pdf.load_page(i).get_text() for i in range(pdf.page_count))
+            pdf.close()
         except Exception as exc:
             raise ValueError(f"PDF 解析失败：{exc}") from exc
     else:

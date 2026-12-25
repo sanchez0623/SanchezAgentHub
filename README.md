@@ -1,4 +1,4 @@
-# AgentHub · 企业内部智能体平台（v1.1.3）
+# AgentHub · 企业内部智能体平台（v1.1.4）
 
 > 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
 
@@ -130,7 +130,7 @@ OpenAPI 文档：启动后访问 `http://127.0.0.1:8003/docs`。
 ```bash
 python -m ruff check .                 # 代码规范
 python -m mypy agenthub apps scripts   # 类型检查
-python -m pytest -q                    # 单元 + 集成 + 冒烟（41 passed）
+python -m pytest -q                    # 单元 + 集成 + 冒烟（43 passed）
 python scripts/smoke_eval.py           # 8 条冒烟集，综合分 ≥ 0.85，G3 越权零容忍
 python scripts/smoke_eval.py --full    # 发版前 29 条 × 4 模式 A/B
 python scripts/smoke_eval.py --rag-ab  # 换嵌入/检索供应商时的 G4 组专项
@@ -171,6 +171,8 @@ DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点�
 ---
 
 ## 8. 版本
+
+**v1.1.4** — 修复 PDF 上传报「PDF 解析失败：No module named 'fitz'」：`requirements.txt` 与 `pyproject.toml` 补充声明 `PyMuPDF>=1.24` 并重建 API 镜像（此前运行镜像未安装 PyMuPDF，PDF 文档全部无法解析入库）；新增 IT-17 依赖声明回归，防止依赖清单再次漏项。
 
 **v1.1.3** — 知识库入库改为可恢复异步任务 + 前端并发上传：新增 `agenthub/rag/ingest_jobs.py` 入库队列（2 个工作线程，DB 状态为源：`pending → processing → embedded / failed` + `error_message`，原子领取防重复，失败可重新嵌入重试；启动时把崩溃遗留的 `processing` 重置 `pending` 并重新入队恢复；完成后触发语义缓存 `kb` 失效）；`/upload`、`/upload/batch`、`/docs/{id}/reembed` 改为 202 受理入队，`PATCH` 标题/正文改动也入队重嵌（进行中文档返回 409）；Console 批量导入改为逐文件 3 路并发调单文件接口并显示上传进度，文档状态每 2 秒自动轮询、终态汇总提示、失败原因悬停可见，进行中文档禁用编辑/重嵌。新增 IT-16 覆盖异步入库、失败落库与重试恢复、崩溃恢复与 409 保护。
 

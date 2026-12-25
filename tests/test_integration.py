@@ -580,6 +580,19 @@ def test_it15_nginx_allows_batch_upload_size():
     assert int(m.group(1)) >= 20 * 20  # 单次最多 20 个文件 × 单文件 ≤ 20MB
 
 
+def test_it17_pdf_parser_dependency_declared():
+    """PDF 解析依赖（PyMuPDF / import fitz）须在运行依赖清单中声明，避免运行镜像缺包。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    requirements = (root / "requirements.txt").read_text(encoding="utf-8")
+    pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
+    assert "PyMuPDF" in requirements
+    assert "PyMuPDF" in pyproject
+    kb_source = (root / "agenthub" / "api" / "routes" / "kb.py").read_text(encoding="utf-8")
+    assert "import fitz" in kb_source
+
+
 def test_it16_kb_async_ingest_recovery_and_guard(client, monkeypatch):
     """异步入库：pending→embedded；异常落 failed+error_message 可重嵌恢复；崩溃遗留 processing 启动补偿；进行中禁改。"""
     from agenthub.db.models import KnowledgeChunk, KnowledgeDoc
