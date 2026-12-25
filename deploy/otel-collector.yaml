@@ -1,4 +1,14 @@
-# OpenTelemetry Collector：接收 agenthub-api 的 OTLP gRPC trace，导出 Prometheus 指标供 Grafana 看板
+# OpenTelemetry Collector：接收 agenthub-api 的 OTLP trace，经 spanmetrics connector 聚合为
+# Prometheus 指标（吞吐 / 延迟直方图 / 错误率）供 Grafana 看板，原始 trace 走 debug 日志。
+connectors:
+  spanmetrics:
+    namespace: traces.span.metrics
+    metrics_flush_interval: 5s
+    histogram:
+      unit: ms
+      explicit:
+        buckets: [1ms, 5ms, 10ms, 25ms, 50ms, 100ms, 250ms, 500ms, 1s, 2s, 5s, 8s, 10s]
+
 receivers:
   otlp:
     protocols:
@@ -19,7 +29,7 @@ processors:
 exporters:
   prometheus:
     endpoint: 0.0.0.0:8889
-    add_metric_suffixes: false
+    add_metric_suffixes: true
   debug:
     verbosity: basic
 
@@ -28,9 +38,9 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [debug]
+      exporters: [debug, spanmetrics]
     metrics:
-      receivers: [otlp]
+      receivers: [otlp, spanmetrics]
       processors: [memory_limiter, batch]
       exporters: [prometheus]
   telemetry:

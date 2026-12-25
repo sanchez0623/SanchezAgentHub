@@ -12,7 +12,7 @@
       {
         "name": "span_name",
         "type": "query",
-        "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+        "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
         "query": "label_values(traces_span_metrics_duration_milliseconds_bucket, span_name)",
         "includeAll": true,
         "multi": true,
@@ -26,7 +26,7 @@
       "type": "stat",
       "title": "Span 吞吐 (5m)",
       "gridPos": { "h": 5, "w": 6, "x": 0, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+      "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
       "targets": [
         {
           "refId": "A",
@@ -44,7 +44,7 @@
       "type": "stat",
       "title": "P95 延迟 (目标 ≤ 8000ms)",
       "gridPos": { "h": 5, "w": 6, "x": 6, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+      "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
       "targets": [
         {
           "refId": "A",
@@ -73,7 +73,7 @@
       "type": "stat",
       "title": "Span 异常率",
       "gridPos": { "h": 5, "w": 6, "x": 12, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+      "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
       "targets": [
         {
           "refId": "A",
@@ -91,7 +91,7 @@
       "type": "stat",
       "title": "评测门禁基线",
       "gridPos": { "h": 5, "w": 6, "x": 18, "y": 0 },
-      "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+      "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
       "targets": [
         { "refId": "A", "expr": "vector(0.85)", "legendFormat": "baseline" }
       ],
@@ -105,7 +105,7 @@
       "type": "timeseries",
       "title": "各编排节点 P95 延迟 (ms)",
       "gridPos": { "h": 9, "w": 12, "x": 0, "y": 5 },
-      "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+      "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
       "targets": [
         {
           "refId": "A",
@@ -121,7 +121,7 @@
       "type": "timeseries",
       "title": "Span 调用速率",
       "gridPos": { "h": 9, "w": 12, "x": 12, "y": 5 },
-      "datasource": { "type": "prometheus", "uid": "${DS_AGENTHUB-OTEL}" },
+      "datasource": { "type": "prometheus", "uid": "agenthub-otel" },
       "targets": [
         {
           "refId": "A",

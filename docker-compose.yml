@@ -68,6 +68,20 @@ services:
     volumes:
       - ./deploy/otel-collector.yaml:/etc/otel-collector.yaml:ro
 
+  prometheus:
+    image: prom/prometheus:v2.51.0
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=2d
+    volumes:
+      - ./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - agenthub_prometheus:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - otel-collector
+
   grafana:
     image: grafana/grafana:11.3.0
     environment:
@@ -79,6 +93,8 @@ services:
       - ./deploy/grafana-datasource.yaml:/etc/grafana/provisioning/datasources/agenthub.yaml:ro
     ports:
       - "3000:3000"
+    depends_on:
+      - prometheus
 
 volumes:
   agenthub_mysql:
@@ -86,3 +102,4 @@ volumes:
   agenthub_pgvector:
   agenthub_files:
   agenthub_grafana:
+  agenthub_prometheus:

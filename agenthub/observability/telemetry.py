@@ -52,6 +52,22 @@ def get_trace_id() -> str:
     return trace_id_var.get()
 
 
+def annotate_span(*, error: bool = False, **attributes) -> None:
+    """为当前活动 span 补充属性 / 标记错误；OTel 未启用或未初始化时静默忽略。"""
+    try:
+        from opentelemetry import trace
+        from opentelemetry.trace import Status, StatusCode
+
+        current = trace.get_current_span()
+        for key, value in attributes.items():
+            if value is not None:
+                current.set_attribute(key, value)
+        if error:
+            current.set_status(Status(StatusCode.ERROR))
+    except Exception:  # pragma: no cover - 依赖缺失时不影响主链路
+        return
+
+
 @contextmanager
 def span(name: str, *, trace_id: str = "", attributes: dict | None = None):
     """统一 span 包装：OTel 可用时上报，同时记录本地结构化日志。"""

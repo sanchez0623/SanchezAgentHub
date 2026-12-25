@@ -58,6 +58,8 @@ class GovernanceMiddleware(BaseHTTPMiddleware):
                 content={"error": "RATE_LIMITED", "message": "请求过于频繁，请稍后重试", "trace_id": trace_id},
             )
 
+        # 请求级 SERVER span 由 FastAPI 内置 OTel 集成产生（含 fastapi.endpoint/dependencies），
+        # 工具级 span 由 Tool Registry 补充；此处不再重复建 span，避免吞吐与 P95 双计。
         response = await call_next(request)
         latency_ms = int((time.monotonic() - start) * 1000)
         response.headers["X-Trace-Id"] = trace_id

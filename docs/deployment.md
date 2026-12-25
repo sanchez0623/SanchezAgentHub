@@ -8,9 +8,11 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-启动服务：`agenthub-api`(8003)、`agenthub-web`(8080)、`mysql:8`、`redis:7`、`pgvector`、`otel-collector`、`grafana`。数据落 `agenthub_*` 命名卷持久化。
+启动服务：`agenthub-api`(8003)、`agenthub-web`(8080)、`mysql:8`、`redis:7`、`pgvector`、`otel-collector`、`prometheus`(9090)、`grafana`(3000)。数据落 `agenthub_*` 命名卷持久化。
 
-镜像构建文件集中在 `deploy/`：`Dockerfile.api`（多阶段、非 root、生产 DB 驱动）、`Dockerfile.web` + `nginx.conf`（静态资源 + `/api/`、`/mcp` 同源反代，关闭 SSE 缓冲）、`otel-collector.yaml`（OTLP gRPC/HTTP → Prometheus 导出）、`grafana-dashboard.json` + `grafana-provisioning.yaml` + `grafana-datasource.yaml`（自动挂载 SLO 看板）。`agenthub-web` 与 `agenthub-api` 同源后，前端不再依赖 Vite 代理。
+镜像构建文件集中在 `deploy/`：`Dockerfile.api`（多阶段、非 root、生产 DB 驱动）、`Dockerfile.web` + `nginx.conf`（静态资源 + `/api/`、`/mcp` 同源反代，关闭 SSE 缓冲）、`otel-collector.yaml`（OTLP gRPC/HTTP trace → `spanmetrics` connector 聚合为 Prometheus 指标 → `:8889` 导出）、`prometheus.yml`（每 5s 抓取 Collector `:8889`）、`grafana-dashboard.json` + `grafana-provisioning.yaml` + `grafana-datasource.yaml`（数据源 `agenthub-otel` 指向 `prometheus:9090`，自动挂载 SLO 看板）。`agenthub-web` 与 `agenthub-api` 同源后，前端不再依赖 Vite 代理。
+
+**可观测数据链路**：API 请求由 FastAPI 内置 OTel 埋点产生 `SERVER` span（如 `POST /api/chat`），工具调用由 Tool Registry 产生 `tool.*` span → OTLP gRPC 发往 Collector → `spanmetrics` 聚合为 `traces_span_metrics_calls_total` / `traces_span_metrics_duration_milliseconds_bucket` → Prometheus 抓取 → Grafana 看板查询。登录 Grafana（`admin / agenthub-grafana`，可用 `.env` 的 `GRAFANA_PASSWORD` 覆盖）后需**产生业务流量**（登录、聊天、工具调用）约 1 分钟后看板才有数据。
 
 ### CI 门禁（每次 push / PR）
 

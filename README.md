@@ -64,7 +64,7 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-服务与端口：`agenthub-api` 8003、`agenthub-web` 8080、`mysql:8`、`redis:7`、`pgvector`、`otel-collector`、`grafana` 3000；数据落 `agenthub_*` 命名卷持久化。详细编排见 `deploy/` 与 `docs/deployment.md`。
+服务与端口：`agenthub-api` 8003、`agenthub-web` 8080、`mysql:8`、`redis:7`、`pgvector`、`otel-collector`、`prometheus` 9090、`grafana` 3000（登录 `admin / agenthub-grafana`）；数据落 `agenthub_*` 命名卷持久化。指标链路：API span → Collector `spanmetrics` → Prometheus 抓取 → Grafana 看板，产生登录/聊天/工具调用流量后约 1 分钟出数。详细编排见 `deploy/` 与 `docs/deployment.md`。
 
 ---
 

@@ -15,6 +15,7 @@ from agenthub.db.models import IdempotencyKey
 from agenthub.db.repository import log_tool_call
 from agenthub.db.session import session_scope
 from agenthub.gateway.auth import Principal
+from agenthub.observability.telemetry import annotate_span, span
 
 
 class ToolError(RuntimeError):
@@ -187,7 +188,12 @@ class ToolRegistry:
             for attempt in range(max_retries + 1):
                 retries = attempt
                 try:
-                    result = spec.fn(args, ctx)
+                    with span(f"tool.{name}", attributes={"tool.name": name}):
+                        try:
+                            result = spec.fn(args, ctx)
+                        except Exception:
+                            annotate_span(error=True)
+                            raise
                     break
                 except ToolError as exc:
                     if exc.code in {"SCHEMA_INVALID", "APPROVAL_REQUIRED", "PERMISSION_DENIED", "CIRCUIT_OPEN"}:
