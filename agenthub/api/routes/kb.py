@@ -21,6 +21,8 @@ router = APIRouter(prefix="/api/kb", tags=["knowledge"])
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _SECURITY_LEVELS = {"L1", "L2", "L3"}
 _EMBEDDING_MODEL_LABEL = "bge-m3 (本地确定性向量替身)"
+MAX_UPLOAD_BYTES = 20 * 1024 * 1024
+MAX_BATCH_FILES = 20
 
 
 class SearchRequest(BaseModel):
@@ -73,6 +75,28 @@ def _get_doc_or_404(db: Session, doc_id: str) -> KnowledgeDoc:
     if doc is None:
         raise HTTPException(404, f"文档不存在：{doc_id}")
     return doc
+
+
+def _max_upload_label() -> str:
+    return f"{MAX_UPLOAD_BYTES // (1024 * 1024)}MB"
+
+
+def _extract_upload_text(raw: bytes, name: str) -> str:
+    """解析上传文件为纯文本：PDF 走 PyMuPDF，其余按 UTF-8 文本读取。"""
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"文档超过 {_max_upload_label()} 限制")
+    if name.lower().endswith(".pdf"):
+        try:
+            import fitz
+
+            text = "\n".join(page.get_text() for page in fitz.open(stream=raw, filetype="pdf"))
+        except Exception as exc:
+            raise ValueError(f"PDF 解析失败：{exc}") from exc
+    else:
+        text = raw.decode("utf-8", errors="replace")
+    if not text.strip():
+        raise ValueError("文档内容为空")
+    return text.strip()
 
 
 def _doc_summary(doc: KnowledgeDoc, chunk_count: int) -> dict:
@@ -350,30 +374,23 @@ async def upload(
     cache: CacheLayers = Depends(get_cache),
 ) -> dict:
     raw = await file.read()
-    if len(raw) > 2 * 1024 * 1024:
-        raise HTTPException(413, "文档超过 2MB 限制")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, f"文档超过 {_max_upload_label()} 限制")
     if security_level not in _SECURITY_LEVELS:
         raise HTTPException(400, "security_level 仅支持 L1 / L2 / L3")
     _validate_effective(effective_from, effective_to)
     name = file.filename or "upload.txt"
-    if name.lower().endswith(".pdf"):
-        try:
-            import fitz
-
-            text = "\n".join(page.get_text() for page in fitz.open(stream=raw, filetype="pdf"))
-        except Exception as exc:
-            raise HTTPException(400, f"PDF 解析失败：{exc}") from exc
-    else:
-        text = raw.decode("utf-8", errors="replace")
-    if not text.strip():
-        raise HTTPException(400, "文档内容为空")
+    try:
+        text = _extract_upload_text(raw, name)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     if db.get(KnowledgeBase, kb_id) is None:
         # 显式上传到未登记的知识库时自动登记，列表中可见
         db.add(KnowledgeBase(kb_id=kb_id, name=kb_id, description="上传自动创建"))
     doc = KnowledgeDoc(
         kb_id=kb_id,
         title=title or name,
-        content=text.strip(),
+        content=text,
         dept=dept,
         security_level=security_level,
         effective_from=effective_from,
@@ -388,6 +405,84 @@ async def upload(
         raise HTTPException(500, f"入库失败：{exc}") from exc
     cache.invalidate("kb")
     return {"doc_id": doc.doc_id, "title": doc.title, "chunks": chunks, "status": doc.status}
+
+
+@router.post("/upload/batch")
+async def upload_batch(
+    files: list[UploadFile] = File(...),
+    kb_id: str = Form("ops-sop"),
+    dept: str = Form("ALL"),
+    security_level: str = Form("L1"),
+    effective_from: str = Form("2020-01-01"),
+    effective_to: str = Form("2099-12-31"),
+    principal: Principal = Depends(require_admin),
+    db: Session = Depends(get_db),
+    cache: CacheLayers = Depends(get_cache),
+) -> dict:
+    """批量导入：逐文件独立解析入库，单篇失败不影响其余文件，返回逐条明细。"""
+    if not files:
+        raise HTTPException(400, "请至少选择一个文件")
+    if len(files) > MAX_BATCH_FILES:
+        raise HTTPException(400, f"单次最多导入 {MAX_BATCH_FILES} 个文件")
+    if security_level not in _SECURITY_LEVELS:
+        raise HTTPException(400, "security_level 仅支持 L1 / L2 / L3")
+    _validate_effective(effective_from, effective_to)
+    if db.get(KnowledgeBase, kb_id) is None:
+        db.add(KnowledgeBase(kb_id=kb_id, name=kb_id, description="上传自动创建"))
+        db.commit()
+
+    items: list[dict] = []
+    succeeded = 0
+    for file in files:
+        name = file.filename or "upload.txt"
+        doc_id = ""
+        try:
+            raw = await file.read()
+            text = _extract_upload_text(raw, name)
+            doc = KnowledgeDoc(
+                kb_id=kb_id,
+                title=name,
+                content=text,
+                dept=dept,
+                security_level=security_level,
+                effective_from=effective_from,
+                effective_to=effective_to,
+                source_uri=f"upload://{kb_id}/{name}",
+            )
+            db.add(doc)
+            db.commit()
+            doc_id = doc.doc_id
+            chunks = ingest_doc(db, doc, force=True)
+            succeeded += 1
+            items.append(
+                {
+                    "file_name": name,
+                    "ok": True,
+                    "doc_id": doc_id,
+                    "title": doc.title,
+                    "chunks": chunks,
+                    "status": doc.status,
+                }
+            )
+        except ValueError as exc:
+            items.append({"file_name": name, "ok": False, "error": str(exc)})
+        except Exception as exc:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            failed: dict = {"file_name": name, "ok": False, "error": f"入库失败：{exc}"}
+            if doc_id:
+                failed["doc_id"] = doc_id
+            items.append(failed)
+    if succeeded:
+        cache.invalidate("kb")
+    return {
+        "total": len(items),
+        "succeeded": succeeded,
+        "failed": len(items) - succeeded,
+        "items": items,
+    }
 
 
 @router.post("/search")

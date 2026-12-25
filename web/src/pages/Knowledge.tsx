@@ -3,7 +3,7 @@ import {
   Alert, Button, Card, Col, Drawer, Empty, Form, Input, Modal, Popconfirm, Row, Select, Space,
   Spin, Table, Tag, Typography, Upload, message,
 } from 'antd'
-import { InboxOutlined, PlusOutlined, ReloadOutlined } from '@ant-design/icons'
+import { InboxOutlined, PlusOutlined, ReloadOutlined, UploadOutlined } from '@ant-design/icons'
 import dayjs from 'dayjs'
 import { api } from '../api/client'
 import { useAuth } from '../App'
@@ -52,6 +52,10 @@ export default function KnowledgePage() {
   const [chunksLoading, setChunksLoading] = useState(false)
   const [chunksTitle, setChunksTitle] = useState('')
   const [chunks, setChunks] = useState<any[]>([])
+
+  const [pendingFiles, setPendingFiles] = useState<any[]>([])
+  const [uploading, setUploading] = useState(false)
+  const [uploadResult, setUploadResult] = useState<any | null>(null)
 
   const loadDbs = useCallback(async () => {
     try {
@@ -160,19 +164,52 @@ export default function KnowledgePage() {
   }
 
   const uploadProps = {
-    name: 'file',
-    action: '/api/kb/upload',
+    multiple: true,
     accept: '.txt,.md,.pdf',
-    headers: { Authorization: `Bearer ${localStorage.getItem('agenthub_token') || ''}` },
-    data: { kb_id: selectedKb || 'ops-sop', dept: 'ALL', security_level: 'L1' },
+    fileList: pendingFiles,
+    disabled: uploading,
+    beforeUpload: () => false, // 不自动上传：先汇总文件，再一次性调用批量导入接口
     onChange(info: any) {
-      if (info.file.status === 'done') {
-        message.success(`已入库并嵌入：${info.file.response?.chunks || 0} 个父子分片`)
-        refresh()
-      } else if (info.file.status === 'error') {
-        message.error('上传失败：仅 Admin 可上传，且文件需小于 2MB')
-      }
+      const list = info.fileList || []
+      if (list.length > 20) message.warning('单次最多导入 20 个文件，仅保留前 20 个')
+      setPendingFiles(list.slice(0, 20))
     },
+  }
+
+  const startBatchImport = async () => {
+    if (!pendingFiles.length) {
+      message.warning('请先选择要导入的文件')
+      return
+    }
+    const fd = new FormData()
+    fd.append('kb_id', selectedKb || 'ops-sop')
+    fd.append('dept', 'ALL')
+    fd.append('security_level', 'L1')
+    pendingFiles.forEach((f: any) => {
+      if (f.originFileObj) fd.append('files', f.originFileObj as File)
+    })
+    setUploading(true)
+    setUploadResult(null)
+    try {
+      const res = await fetch('/api/kb/upload/batch', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${localStorage.getItem('agenthub_token') || ''}` },
+        body: fd,
+      })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(typeof body.detail === 'string' ? body.detail : `HTTP ${res.status}`)
+      }
+      setUploadResult(body)
+      if (body.failed === 0) message.success(`批量导入完成：${body.succeeded} 个文档全部成功`)
+      else message.warning(`批量导入完成：成功 ${body.succeeded} 个，失败 ${body.failed} 个`)
+      setPendingFiles([])
+      refresh()
+    } catch (e: any) {
+      message.error(`批量导入失败：${e.message}`)
+    } finally {
+      setUploading(false)
+    }
   }
 
   const deptOptions = DEPT_OPTIONS.some((o) => o.value === editingDoc?.dept)
@@ -183,7 +220,7 @@ export default function KnowledgePage() {
     <Space direction="vertical" size="middle" style={{ width: '100%' }}>
       <div>
         <h2 style={{ margin: 0 }}>知识库管理</h2>
-        <Text type="secondary">新建知识库 → 上传解析 → 父子语义分块 → 向量化 → 文档管理（查看分片 / 编辑重嵌 / 上下架 / 删除）</Text>
+        <Text type="secondary">新建知识库 → 批量导入（单文件 ≤ 20MB，单次 ≤ 20 个）→ 父子语义分块 → 向量化 → 文档管理（查看分片 / 编辑重嵌 / 上下架 / 删除）</Text>
       </div>
       {error && <Alert type="error" message={error} showIcon closable onClose={() => setError('')} />}
 
@@ -226,13 +263,38 @@ export default function KnowledgePage() {
             extra={<Button size="small" icon={<ReloadOutlined />} onClick={refresh}>刷新</Button>}
           >
             {isAdmin ? (
-              <Dragger {...uploadProps} style={{ background: COLORS.bg, borderColor: COLORS.border, marginBottom: 14 }}>
-                <p className="ant-upload-drag-icon"><InboxOutlined style={{ color: COLORS.primary }} /></p>
-                <p className="ant-upload-text">拖拽或点击上传到「{selectedKb || 'ops-sop'}」（.txt / .md / .pdf，≤ 2MB，Admin）</p>
-                <p className="ant-upload-hint">上传后自动父子分块 + 向量化 + 重建索引，并触发语义缓存失效；密级/有效期可在「编辑」中调整</p>
-              </Dragger>
+              <>
+                <Dragger {...uploadProps} style={{ background: COLORS.bg, borderColor: COLORS.border, marginBottom: 10 }}>
+                  <p className="ant-upload-drag-icon"><InboxOutlined style={{ color: COLORS.primary }} /></p>
+                  <p className="ant-upload-text">拖拽或点击选择文档到「{selectedKb || 'ops-sop'}」，可一次选多个（.txt / .md / .pdf，单文件 ≤ 20MB，Admin）</p>
+                  <p className="ant-upload-hint">批量导入单次最多 20 个：逐篇解析入库、失败不影响其余文件；入库后自动父子分块 + 向量化 + 重建索引，并触发语义缓存失效</p>
+                </Dragger>
+                <Space style={{ marginBottom: 10 }} wrap>
+                  <Button
+                    type="primary" icon={<UploadOutlined />} loading={uploading}
+                    disabled={!pendingFiles.length} onClick={startBatchImport}
+                  >
+                    开始导入{pendingFiles.length ? `（${pendingFiles.length} 个）` : ''}
+                  </Button>
+                  <Button disabled={uploading || !pendingFiles.length} onClick={() => setPendingFiles([])}>清空选择</Button>
+                </Space>
+                {uploadResult && (
+                  <Alert
+                    type={uploadResult.failed ? 'warning' : 'success'} showIcon closable style={{ marginBottom: 10 }}
+                    onClose={() => setUploadResult(null)}
+                    message={`最近一次批量导入：共 ${uploadResult.total} 个 · 成功 ${uploadResult.succeeded} · 失败 ${uploadResult.failed}`}
+                    description={uploadResult.failed ? (
+                      <ul style={{ margin: 0, paddingLeft: 18 }}>
+                        {(uploadResult.items || []).filter((it: any) => !it.ok).map((it: any, idx: number) => (
+                          <li key={`${it.file_name}-${idx}`}><Text>{it.file_name}</Text>：{it.error}</li>
+                        ))}
+                      </ul>
+                    ) : undefined}
+                  />
+                )}
+              </>
             ) : (
-              <Alert type="info" showIcon style={{ marginBottom: 14 }} message="只读模式：上传、编辑、重新嵌入与删除仅 Admin 可操作" />
+              <Alert type="info" showIcon style={{ marginBottom: 14 }} message="只读模式：批量导入、编辑、重新嵌入与删除仅 Admin 可操作" />
             )}
 
             <Table

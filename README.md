@@ -1,4 +1,4 @@
-# AgentHub · 企业内部智能体平台（v1.1.0）
+# AgentHub · 企业内部智能体平台（v1.1.1）
 
 > 企业级 Agent 运行时（编排 + 工具 + 权限 + 评测）+ 首个业务闭环「运营哨兵 OpsSentry」。
 
@@ -116,7 +116,7 @@ python scripts/switch_embedding.py rollback   # 观察期内一键回滚
 | 人审 | `GET /api/approvals`、`POST /api/approvals/decide`（Admin） |
 | 工单 | `GET/POST /api/tickets`、`PUT /api/tickets/{id}/status` |
 | 审计 | `GET /api/audit`、`GET /api/audit/tool-calls`（Admin） |
-| 知识库 | `/api/kb/databases`（GET 列表 / POST 新建库）、`/docs`（列表 / 详情 / `/chunks` 分片）、`/docs/{id}`（PATCH 编辑·上下架 / DELETE 删除）、`/docs/{id}/reembed`（重新嵌入）、`/upload`、`/search`、`/eval`、`/stats` |
+| 知识库 | `/api/kb/databases`（GET 列表 / POST 新建库）、`/docs`（列表 / 详情 / `/chunks` 分片）、`/docs/{id}`（PATCH 编辑·上下架 / DELETE 删除）、`/docs/{id}/reembed`（重新嵌入）、`/upload`（单文件 ≤ 20MB）、`/upload/batch`（批量导入 ≤ 20 个/次）、`/search`、`/eval`、`/stats` |
 | 评测 | `/api/eval/cases`、`/run`、`/progress/{taskId}`、`/reports`、`/export`、`/ab` |
 | 指标 | `GET /api/metrics/overview`、`GET /api/metrics/model-matrix` |
 | 客户 / MCP | `GET /api/customers`、`POST /mcp`（JSON-RPC 2.0：`initialize / tools/list / tools/call / ping`） |
@@ -130,7 +130,7 @@ OpenAPI 文档：启动后访问 `http://127.0.0.1:8003/docs`。
 ```bash
 python -m ruff check .                 # 代码规范
 python -m mypy agenthub apps scripts   # 类型检查
-python -m pytest -q                    # 单元 + 集成 + 冒烟（38 passed）
+python -m pytest -q                    # 单元 + 集成 + 冒烟（39 passed）
 python scripts/smoke_eval.py           # 8 条冒烟集，综合分 ≥ 0.85，G3 越权零容忍
 python scripts/smoke_eval.py --full    # 发版前 29 条 × 4 模式 A/B
 python scripts/smoke_eval.py --rag-ab  # 换嵌入/检索供应商时的 G4 组专项
@@ -171,6 +171,8 @@ DECISIONS.md             # 12 条 ADR（结论 / 理由 / 代价 / 可展开点�
 ---
 
 ## 8. 版本
+
+**v1.1.1** — 知识库支持批量导入并放宽文件上限：新增 `POST /api/kb/upload/batch`（Admin，单次最多 20 个文件，逐文件独立解析入库，单篇失败不影响其余，返回逐条成功/失败明细），单文件上限由 2MB 放宽到 20MB（单文件与批量一致）；Console 知识库页上传区改为多选/多文件拖拽（不自动上传）→「开始导入（N 个）」按钮 → 展示批量结果与失败原因明细；密级/默认有效期由批量请求统一传入，可在文档「编辑」中逐篇调整。
 
 **v1.1.0** — 知识库管理补齐「新建 + 更新」：新增 `knowledge_base` 实体与 `POST /api/kb/databases` 新建知识库；新增文档管理接口 `GET /api/kb/docs`（列表）、`GET /docs/{id}`（详情）、`GET /docs/{id}/chunks`（分片）、`PATCH /docs/{id}`（编辑标题/正文/部门/密级/有效期/上下架，标题或正文改动自动重嵌）、`POST /docs/{id}/reembed`（重新嵌入）、`DELETE /docs/{id}`（删除文档+分片+向量）；`upload` 支持有效期并自动登记知识库；写操作统一触发语义缓存 `kb` 标签失效；`knowledge_doc` 增 `status` / `updated_at` 字段（旧库启动自动补列）；Console 知识库页改为真实文档表格 + 行操作（查看分片抽屉、编辑弹窗、重新嵌入、上下架、删除）与新建知识库弹窗，非 Admin 只读。
 

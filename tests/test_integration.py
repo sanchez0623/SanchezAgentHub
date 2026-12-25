@@ -459,3 +459,84 @@ def test_it13_kb_management_lifecycle(client):
         assert db.query(KnowledgeChunk).filter_by(doc_id=doc_id).count() == 0
     dbs2 = client.get("/api/kb/databases", headers=admin_h).json()["items"]
     assert any(d["kb_id"] == "ops-field" and d["doc_count"] == 0 and d["chunk_count"] == 0 for d in dbs2)
+
+
+def test_it14_kb_batch_import_and_limits(client, monkeypatch):
+    """批量导入：多文件部分失败独立报错、自动登记知识库；20MB 与单次 20 个上限生效、权限边界。"""
+    import agenthub.api.routes.kb as kb_route
+
+    admin_h = _headers(client, "admin", "admin123")
+    user_h = _headers(client)
+    assert kb_route.MAX_UPLOAD_BYTES == 20 * 1024 * 1024 and kb_route.MAX_BATCH_FILES == 20
+
+    files = [
+        ("files", ("batch-a.md", "批量导入 A：华东区履约超时处置，需在 2 小时内升级仓配接口人。".encode(), "text/markdown")),
+        ("files", ("batch-b.txt", "批量导入 B：华北区客诉升级流程，需客服主管复核并回访。".encode(), "text/plain")),
+        ("files", ("batch-empty.txt", b"   ", "text/plain")),
+    ]
+    resp = client.post(
+        "/api/kb/upload/batch", headers=admin_h, files=files,
+        data={"kb_id": "ops-batch", "dept": "ALL", "security_level": "L1", "effective_from": "2026-01-01", "effective_to": "2099-12-31"},
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert (body["total"], body["succeeded"], body["failed"]) == (3, 2, 1)
+    by_name = {it["file_name"]: it for it in body["items"]}
+    assert by_name["batch-a.md"]["ok"] and by_name["batch-a.md"]["chunks"] >= 1 and by_name["batch-a.md"]["status"] == "embedded"
+    assert by_name["batch-b.txt"]["ok"]
+    assert not by_name["batch-empty.txt"]["ok"] and "文档内容为空" in by_name["batch-empty.txt"]["error"]
+
+    docs = client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-batch"}).json()
+    assert docs["total"] == 2 and {d["title"] for d in docs["items"]} == {"batch-a.md", "batch-b.txt"}
+    assert all(d["effective_from"] == "2026-01-01" and d["chunk_count"] >= 1 for d in docs["items"])
+    hits = client.post(
+        "/api/kb/search", headers=admin_h,
+        json={"query": "华东区履约超时处置 仓配接口人", "kb_id": "ops-batch", "top_k": 5},
+    ).json()["hits"]
+    assert any(h["title"] == "batch-a.md" for h in hits)
+    dbs = client.get("/api/kb/databases", headers=admin_h).json()["items"]
+    assert any(d["kb_id"] == "ops-batch" and d["doc_count"] == 2 for d in dbs)
+
+    # 权限与请求级校验
+    assert client.post(
+        "/api/kb/upload/batch", headers=user_h, files=[("files", ("x.md", b"x", "text/markdown"))],
+    ).status_code == 403
+    bad_dates = client.post(
+        "/api/kb/upload/batch", headers=admin_h, files=[("files", ("x.md", b"x", "text/markdown"))],
+        data={"effective_from": "2099-01-01", "effective_to": "2020-01-01"},
+    )
+    assert bad_dates.status_code == 400
+
+    # 超过单批数量上限 → 400
+    monkeypatch.setattr(kb_route, "MAX_BATCH_FILES", 2)
+    too_many = client.post(
+        "/api/kb/upload/batch", headers=admin_h,
+        files=[("files", (f"n{i}.md", f"文档{i}".encode(), "text/markdown")) for i in range(3)],
+        data={"kb_id": "ops-batch"},
+    )
+    assert too_many.status_code == 400 and "单次最多导入 2 个文件" in too_many.json()["detail"]
+
+    # 上限判断：单文件接口超限 413；批量里超限只影响自身，其余照常入库（缩小阈值验证同一逻辑）
+    monkeypatch.setattr(kb_route, "MAX_UPLOAD_BYTES", 2 * 1024 * 1024)
+    big = b"a" * (2 * 1024 * 1024 + 1)
+    single = client.post(
+        "/api/kb/upload", headers=admin_h,
+        files={"file": ("too-big.txt", big, "text/plain")}, data={"kb_id": "ops-batch"},
+    )
+    assert single.status_code == 413 and "文档超过 2MB 限制" in single.json()["detail"]
+    mixed = client.post(
+        "/api/kb/upload/batch", headers=admin_h,
+        files=[
+            ("files", ("too-big.txt", big, "text/plain")),
+            ("files", ("small-ok.md", "批量混合导入成功样例：西南区仓储盘点差异处理。".encode(), "text/markdown")),
+        ],
+        data={"kb_id": "ops-batch"},
+    )
+    assert mixed.status_code == 200, mixed.text
+    mb = mixed.json()
+    assert mb["succeeded"] == 1 and mb["failed"] == 1
+    failed = next(it for it in mb["items"] if not it["ok"])
+    assert failed["file_name"] == "too-big.txt" and "文档超过 2MB 限制" in failed["error"]
+    ok = next(it for it in mb["items"] if it["ok"])
+    assert ok["file_name"] == "small-ok.md" and ok["chunks"] >= 1
+    assert client.get("/api/kb/docs", headers=admin_h, params={"kb_id": "ops-batch"}).json()["total"] == 3
